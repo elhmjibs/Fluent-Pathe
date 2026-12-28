@@ -106,6 +106,7 @@ fun SettingsScreen(
     onTtsVoiceChange: (String) -> Unit = {},
     onAiVoiceEnabledChange: (Boolean) -> Unit = {},
     onAiVoiceNameChange: (String) -> Unit = {},
+    onTranscriptSyncOffsetChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -434,6 +435,40 @@ fun SettingsScreen(
                         valueRange = 5f..60f,
                         steps = 10
                     )
+                }
+            }
+        }
+
+        // Transcript sync calibration
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Video transcript sync", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "If the highlighted word is late, move left (earlier). If it is early, move right (later). You can also adjust with − / + in the video player.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Offset: %+.1f s".format(settings.transcriptSyncOffsetMs / 1000f),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Slider(
+                        value = settings.transcriptSyncOffsetMs.toFloat(),
+                        onValueChange = { onTranscriptSyncOffsetChange((it / 100).toInt() * 100) },
+                        valueRange = -2000f..2000f,
+                        steps = 39
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onTranscriptSyncOffsetChange(0) }) { Text("Reset to 0") }
+                    }
                 }
             }
         }

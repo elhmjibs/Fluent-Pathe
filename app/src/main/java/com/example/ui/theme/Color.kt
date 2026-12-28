@@ -2,15 +2,16 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Light editorial palette — Alabaster Paper, Deep Ocean Teal, Warm Amber, Calm Sage
-val TealPrimary = Color(0xFF0F4C5C)
+// Modern learning palette — deep teal primary, warm amber accent, clean neutrals.
+// Refreshed 2026-12-28 (design polish): higher contrast, less beige, clearer hierarchy.
+val TealPrimary = Color(0xFF0B5563)
 val OnTealPrimary = Color(0xFFFFFFFF)
-val TealContainer = Color(0xFFD2EAF0)
-val OnTealContainer = Color(0xFF04252F)
+val TealContainer = Color(0xFFCDEFF5)
+val OnTealContainer = Color(0xFF032830)
 
-val AmberSecondary = Color(0xFFB46B09)
+val AmberSecondary = Color(0xFF9A5B00)
 val OnAmberSecondary = Color(0xFFFFFFFF)
-val AmberContainer = Color(0xFFFFE5B8)
+val AmberContainer = Color(0xFFFFE3B3)
 val OnAmberContainer = Color(0xFF3A2000)
 
 val SageTertiary = Color(0xFF2F6F62)
@@ -18,22 +19,22 @@ val OnSageTertiary = Color(0xFFFFFFFF)
 val SageContainer = Color(0xFFC8EFE5)
 val OnSageTertiaryContainer = Color(0xFF042720)
 
-val PaperBackground = Color(0xFFF7F4EE)
-val InkOnBackground = Color(0xFF172026)
-val PaperSurface = Color(0xFFFDFBF7)
-val SurfaceVariantWarm = Color(0xFFECE7DC)
-val OnSurfaceVariantMuted = Color(0xFF536067)
-val OutlineWarm = Color(0xFFCFC7B9)
-val OutlineVariantWarm = Color(0xFFE3DDD1)
+val PaperBackground = Color(0xFFF6F7F9)
+val InkOnBackground = Color(0xFF141A1E)
+val PaperSurface = Color(0xFFFFFFFF)
+val SurfaceVariantWarm = Color(0xFFE8ECF0)
+val OnSurfaceVariantMuted = Color(0xFF55636C)
+val OutlineWarm = Color(0xFFB9C4CC)
+val OutlineVariantWarm = Color(0xFFDCE3E8)
 
 val SurfaceContainerLowestLight = Color(0xFFFFFFFF)
-val SurfaceContainerLowLight = Color(0xFFF3EFE7)
-val SurfaceContainerLight = Color(0xFFEDE8DE)
-val SurfaceContainerHighLight = Color(0xFFE6E0D5)
-val SurfaceContainerHighestLight = Color(0xFFDFD8CB)
+val SurfaceContainerLowLight = Color(0xFFF1F4F6)
+val SurfaceContainerLight = Color(0xFFE9EEF1)
+val SurfaceContainerHighLight = Color(0xFFE1E8EC)
+val SurfaceContainerHighestLight = Color(0xFFD6DFE5)
 
 // Dark slate editorial palette
-val DarkTealPrimary = Color(0xFF6BC7D8)
+val DarkTealPrimary = Color(0xFF63D2E6)
 val OnDarkTealPrimary = Color(0xFF003540)
 val DarkTealContainer = Color(0xFF114B59)
 val OnDarkTealContainer = Color(0xFFCBEBF2)
@@ -48,19 +49,19 @@ val OnDarkSageTertiary = Color(0xFF00382E)
 val DarkSageContainer = Color(0xFF145246)
 val OnDarkSageContainer = Color(0xFFC8EFE5)
 
-val SlateBackground = Color(0xFF0F1619)
+val SlateBackground = Color(0xFF0D1216)
 val IvoryOnBackground = Color(0xFFEBF0F2)
-val SlateSurface = Color(0xFF131C20)
+val SlateSurface = Color(0xFF121A1F)
 val DarkSurfaceVariant = Color(0xFF28343A)
 val OnDarkSurfaceVariant = Color(0xFFAAB8BF)
 val DarkOutline = Color(0xFF47555C)
 val DarkOutlineVariant = Color(0xFF253137)
 
 val SurfaceContainerLowestDark = Color(0xFF0A1012)
-val SurfaceContainerLowDark = Color(0xFF162024)
-val SurfaceContainerDark = Color(0xFF1B262B)
-val SurfaceContainerHighDark = Color(0xFF233036)
-val SurfaceContainerHighestDark = Color(0xFF2C3B42)
+val SurfaceContainerLowDark = Color(0xFF151F25)
+val SurfaceContainerDark = Color(0xFF1A262D)
+val SurfaceContainerHighDark = Color(0xFF222F37)
+val SurfaceContainerHighestDark = Color(0xFF2B3A42)
 
 // Semantic mastery & rating accents
 val RatingAgain = Color(0xFFC0392B)

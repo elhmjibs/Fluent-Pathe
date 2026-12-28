@@ -1281,6 +1281,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsStore.setEnglishLevel(level) }
     }
 
+    fun setTranscriptSyncOffsetMs(offsetMs: Int) {
+        viewModelScope.launch { prefsStore.setTranscriptSyncOffsetMs(offsetMs) }
+    }
+
     /** One simple daily reminder at the time chosen in Settings. */
     fun setNotificationTime(hour: Int, minute: Int) {
         viewModelScope.launch {

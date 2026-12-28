@@ -53,7 +53,9 @@ data class UserSettings(
     val ttsPitch: Float = 1.0f,
     val ttsVoiceName: String = "",
     val aiVoiceEnabled: Boolean = false,
-    val aiVoiceName: String = "Kore"
+    val aiVoiceName: String = "Kore",
+    /** Transcript sync calibration: + = highlight later, - = earlier. */
+    val transcriptSyncOffsetMs: Int = 0
 )
 
 fun defaultRecommendedThreads(): Int {
@@ -91,6 +93,7 @@ class PreferencesStore(private val context: Context) {
         val TTS_VOICE_NAME = stringPreferencesKey("tts_voice_name")
         val AI_VOICE_ENABLED = booleanPreferencesKey("ai_voice_enabled")
         val AI_VOICE_NAME = stringPreferencesKey("ai_voice_name")
+        val TRANSCRIPT_SYNC_OFFSET_MS = intPreferencesKey("transcript_sync_offset_ms")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -130,7 +133,8 @@ class PreferencesStore(private val context: Context) {
             ttsPitch = (prefs[Keys.TTS_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f),
             ttsVoiceName = prefs[Keys.TTS_VOICE_NAME] ?: "",
             aiVoiceEnabled = prefs[Keys.AI_VOICE_ENABLED] ?: false,
-            aiVoiceName = prefs[Keys.AI_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: "Kore"
+            aiVoiceName = prefs[Keys.AI_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: "Kore",
+            transcriptSyncOffsetMs = (prefs[Keys.TRANSCRIPT_SYNC_OFFSET_MS] ?: 0).coerceIn(-2000, 2000)
         )
     }
 
@@ -234,6 +238,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setAiVoiceName(name: String) {
         context.dataStore.edit { it[Keys.AI_VOICE_NAME] = name.ifBlank { "Kore" } }
+    }
+
+    suspend fun setTranscriptSyncOffsetMs(offsetMs: Int) {
+        context.dataStore.edit { it[Keys.TRANSCRIPT_SYNC_OFFSET_MS] = offsetMs.coerceIn(-2000, 2000) }
     }
 
     suspend fun setEnglishLevel(level: String) {

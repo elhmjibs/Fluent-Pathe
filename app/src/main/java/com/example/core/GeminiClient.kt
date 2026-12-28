@@ -36,26 +36,34 @@ class GeminiClient(
         val key = apiKey.trim()
         if (key.isBlank()) return Result.Error(NO_KEY_MESSAGE)
         return withContext(Dispatchers.IO) {
-            runCatching {
-                val body = requestJson.toRequestBody("application/json".toMediaType())
-                val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent")
-                    .header("x-goog-api-key", key)
-                    .post(body)
-                    .build()
-                http.newCall(request).execute().use { response ->
-                    val payload = response.body?.string().orEmpty()
-                    if (response.isSuccessful) {
-                        val text = extractText(payload)
-                        if (text.isBlank()) Result.Error("Gemini returned an empty answer. Try again.")
-                        else Result.Success(text)
-                    } else {
-                        Result.Error(errorMessageForHttp(response.code))
+            var lastError = "Gemini unavailable."
+            for (model in MODELS) {
+                val outcome = runCatching {
+                    val body = requestJson.toRequestBody("application/json".toMediaType())
+                    val request = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                        .header("x-goog-api-key", key)
+                        .post(body)
+                        .build()
+                    http.newCall(request).execute().use { response ->
+                        val payload = response.body?.string().orEmpty()
+                        if (response.isSuccessful) {
+                            val text = extractText(payload)
+                            if (text.isBlank()) Result.Error("Gemini returned an empty answer. Try again.")
+                            else Result.Success(text)
+                        } else {
+                            Result.Error(errorMessageForHttp(response.code, extractErrorDetail(payload)))
+                        }
                     }
+                }.getOrElse { e ->
+                    Result.Error("Could not reach Gemini: ${e.message ?: "network error"}. Check your connection; offline features still work.")
                 }
-            }.getOrElse { e ->
-                Result.Error("Could not reach Gemini: ${e.message ?: "network error"}. Check your connection; offline features still work.")
+                if (outcome is Result.Success) return@withContext outcome
+                lastError = (outcome as Result.Error).message
+                // Only a missing/renamed model is worth retrying with the next name.
+                if (!lastError.contains("404")) break
             }
+            Result.Error(lastError)
         }
     }
 
@@ -111,17 +119,29 @@ class GeminiClient(
     companion object {
         // Free-tier friendly model; change here if Google renames models.
         const val MODEL = "gemini-2.5-flash"
+        val MODELS = listOf(MODEL, "gemini-2.0-flash", "gemini-flash-latest")
         const val NO_KEY_MESSAGE =
             "AI needs your free Gemini key. Paste it in Settings (get one free at aistudio.google.com). Offline dictionary and saved words still work without it."
         val TTS_MODELS = listOf("gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts")
         val AI_VOICES = listOf("Kore", "Aoede", "Leda", "Zephyr", "Puck", "Charon")
 
-        fun errorMessageForHttp(code: Int): String = when (code) {
-            400 -> "Gemini rejected the request (HTTP 400). Check your API key in Settings."
-            401, 403 -> "Gemini rejected your API key (HTTP $code). Check the key in Settings."
-            404 -> "Gemini model not found (HTTP 404). The model name may have changed."
-            429 -> "Gemini free quota reached for now. Try again later; offline features still work."
-            else -> "Gemini request failed (HTTP $code). Try again later."
+        fun errorMessageForHttp(code: Int, detail: String = ""): String {
+            val base = when (code) {
+                400 -> "Gemini rejected the request (HTTP 400). Check your API key in Settings."
+                401, 403 -> "Gemini rejected your API key (HTTP $code). Check the key in Settings."
+                404 -> "Gemini model not found (HTTP 404). The model name may have changed."
+                429 -> "Gemini free quota reached (HTTP 429). Try again later; free dictionary still works."
+                else -> "Gemini request failed (HTTP $code). Try again later."
+            }
+            val clean = detail.trim().take(160)
+            return if (clean.isBlank()) base else "$base ($clean)"
+        }
+
+        /** Short server-provided reason from an error payload, for diagnostics. */
+        fun extractErrorDetail(payload: String): String {
+            val message = Regex("\"message\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+                .find(payload)?.groupValues?.getOrNull(1).orEmpty()
+            return unescapeJson(message).trim()
         }
 
         fun buildJsonRequestJson(prompt: String, maxOutputTokens: Int = 2048): String =

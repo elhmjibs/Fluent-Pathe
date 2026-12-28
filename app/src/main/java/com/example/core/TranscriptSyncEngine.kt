@@ -15,6 +15,9 @@ import kotlin.math.abs
  */
 object TranscriptSyncEngine {
 
+    /** How long the previous cue stays highlighted into a silence gap. */
+    const val GAP_HOLD_MS = 1_200L
+
     fun findActiveCueIndex(cues: List<SubtitleCueWithWords>, positionMs: Long): Int {
         if (cues.isEmpty() || positionMs < 0L) return -1
         val timed = cues.withIndex().filter {
@@ -22,10 +25,16 @@ object TranscriptSyncEngine {
         }
         if (timed.isEmpty()) return -1
 
-        timed.firstOrNull { positionMs in it.value.cue.startMs..it.value.cue.endMs }
+        // Overlapping cues (rolling ASR captions): the cue that started most
+        // recently is the one being spoken, not the first containing cue.
+        timed.filter { positionMs in it.value.cue.startMs..it.value.cue.endMs }
+            .maxByOrNull { it.value.cue.startMs }
             ?.let { return it.index }
 
-        return timed.lastOrNull { it.value.cue.startMs <= positionMs }?.index ?: -1
+        // In a gap between cues keep the previous cue only briefly; holding it
+        // through long silence is what made sync feel "not at the same time".
+        val previous = timed.lastOrNull { it.value.cue.startMs <= positionMs } ?: return -1
+        return if (positionMs - previous.value.cue.endMs <= GAP_HOLD_MS) previous.index else -1
     }
 
     /**
@@ -61,6 +70,26 @@ object TranscriptSyncEngine {
             SubtitleParser.normalizeTerm(SubtitleParser.cleanWord(it.value)) == targetNorm
         }
         return candidates.minByOrNull { abs(it.index - matched.orderIndex) }?.index ?: -1
+    }
+
+    /**
+     * Estimated active word for sentence-only cues: timing distributed across
+     * the cue proportionally to word length. This is an ESTIMATE for the moving
+     * highlight only — callers must label it as estimated, never as genuine
+     * word timing. Returns -1 for untimed cues / outside the cue.
+     */
+    fun findEstimatedWordIndex(cueWithWords: SubtitleCueWithWords?, positionMs: Long): Int {
+        if (cueWithWords == null || positionMs < 0L) return -1
+        val cue = cueWithWords.cue
+        if (cue.timingSource == TimingSource.UNTIMED.name || cue.startMs < 0L) return -1
+        val tokens = SubtitleParser.tokenizeWords(cue.text)
+        return TranscriptTiming.estimatedActiveWordIndex(tokens, cue.startMs, cue.endMs, positionMs)
+    }
+
+    /** Genuine word index if available, otherwise the estimated one. */
+    fun findActiveOrEstimatedWordIndex(cueWithWords: SubtitleCueWithWords?, positionMs: Long): Int {
+        val genuine = findActiveWordIndex(cueWithWords, positionMs)
+        return if (genuine >= 0) genuine else findEstimatedWordIndex(cueWithWords, positionMs)
     }
 
     fun summarizeTimingMode(cues: List<SubtitleCueWithWords>): TimingSource {
