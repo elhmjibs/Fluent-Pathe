@@ -7,7 +7,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+// Robolectric runner: FreeDictionaryClient parsing uses org.json, which is
+// stubbed ("not mocked") in plain JVM unit tests. Same pattern as
+// GeminiAiVoiceFixTest.
+@RunWith(RobolectricTestRunner::class)
 class TranscriptSyncFixTest {
 
     @Test
