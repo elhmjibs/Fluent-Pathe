@@ -174,6 +174,7 @@ fun YouTubeEmbedPlayer(
     controller: YouTubePlayerController,
     onTimeUpdateMs: (Long) -> Unit,
     onStateChange: (YouTubePlayerState) -> Unit,
+    onPlaybackRateChange: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -301,6 +302,11 @@ fun YouTubeEmbedPlayer(
                                             onTimeUpdateMs(ms)
                                         }
                                     }
+                                }
+
+                                @JavascriptInterface
+                                fun onRate(rate: Float) {
+                                    post { if (rate > 0f) onPlaybackRateChange(rate) }
                                 }
 
                                 @JavascriptInterface
@@ -541,7 +547,7 @@ private fun buildOfficialYouTubeHtml(videoId: String, originUrl: String): String
                     }
                   }
                 } catch (e) {}
-              }, 250);
+              }, 100);
             }
             function onYouTubeIframeAPIReady() {
               fpPlayer = new YT.Player('player', {
@@ -582,6 +588,11 @@ private fun buildOfficialYouTubeHtml(videoId: String, originUrl: String): String
                         }
                       } catch (e) {}
                       window.fpCleanup();
+                    }
+                  },
+                  onPlaybackRateChange: function(ev) {
+                    if (window.AndroidBridge && window.AndroidBridge.onRate) {
+                      window.AndroidBridge.onRate(ev.data);
                     }
                   },
                   onError: function(ev) {

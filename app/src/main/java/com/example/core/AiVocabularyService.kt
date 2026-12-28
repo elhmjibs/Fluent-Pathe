@@ -18,7 +18,9 @@ data class AiWordDetail(
     val entryType: String,
     val synonyms: List<String>,
     val examples: List<String>,
-    val usageNote: String = ""
+    val usageNote: String = "",
+    /** Honest source label shown in UI, e.g. "Gemini AI", "Free dictionary + Arabic translation". */
+    val source: String = ""
 )
 
 data class AiExtractedWord(
@@ -48,7 +50,8 @@ sealed interface AiResult<out T> {
 class AiVocabularyService(
     private val aiCacheDao: AiCacheDao,
     private val geminiClient: GeminiClient = GeminiClient(),
-    private val apiKeyProvider: suspend () -> String = { "" }
+    private val apiKeyProvider: suspend () -> String = { "" },
+    private val freeDictionary: FreeDictionaryClient = FreeDictionaryClient()
 ) {
 
     suspend fun lookupWordDetails(
@@ -66,21 +69,70 @@ class AiVocabularyService(
             }
         }
 
-        val prompt = buildWordPrompt(term, contextSentence)
-        return when (val result = geminiClient.generateJson(apiKeyProvider(), prompt)) {
-            is GeminiClient.Result.Error -> AiResult.Error(result.message)
-            is GeminiClient.Result.Success -> try {
-                val json = extractJsonObject(result.text)
-                val detail = parseWordJson(json)
-                aiCacheDao.put(AiCacheEntity(cacheKey = cacheKey, responseJson = json))
-                AiResult.Success(detail, fromCache = false)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Word lookup parse failed", e)
-                AiResult.Error("AI returned an unreadable answer. Try again, or edit and save manually offline.")
+        // Layered, flexible lookup — always return something useful:
+        // 1) Gemini AI with the learner's free key (richest, context-aware)
+        // 2) Free no-key dictionary (definition/IPA/examples) + free Arabic
+        //    translation (MyMemory)
+        // 3) Built-in offline lexicon
+        // Diagnostics from failed layers are kept so the learner can report
+        // exactly what happened (HTTP code / reason) instead of "not working".
+        val diagnostics = mutableListOf<String>()
+        val apiKey = apiKeyProvider()
+        if (apiKey.isNotBlank()) {
+            val prompt = buildWordPrompt(term, contextSentence)
+            when (val result = geminiClient.generateJson(apiKey, prompt)) {
+                is GeminiClient.Result.Success -> try {
+                    val json = extractJsonObject(result.text)
+                    val detail = parseWordJson(json).copy(source = "Gemini AI")
+                    aiCacheDao.put(AiCacheEntity(cacheKey = cacheKey, responseJson = detailToJson(detail)))
+                    return AiResult.Success(detail, fromCache = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Word lookup parse failed", e)
+                    diagnostics.add("Gemini AI: unreadable answer")
+                }
+            is GeminiClient.Result.Error -> diagnostics.add("Gemini AI: ${result.message}")
+            }
+        } else {
+            diagnostics.add("Gemini AI: no key in Settings")
+        }
+
+        val freeEntry = freeDictionary.lookup(term)
+        val arabic = freeDictionary.translateToArabic(term)
+        val offline = OfflineLexicon.lookup(term)
+        if (freeEntry != null || arabic != null || offline != null) {
+            val sources = mutableListOf<String>()
+            if (freeEntry != null) sources.add("Free dictionary")
+            if (arabic != null) sources.add("Arabic translation (MyMemory)")
+            if (freeEntry == null && arabic == null && offline != null) sources.add("Offline glossary")
+            val detail = AiWordDetail(
+                term = offline?.term ?: term.trim(),
+                arabicTranslation = arabic ?: offline?.arabicTranslation.orEmpty(),
+                englishDefinition = freeEntry?.definition?.takeIf { it.isNotBlank() }
+                    ?: offline?.englishDefinition.orEmpty(),
+                partOfSpeech = freeEntry?.partOfSpeech?.takeIf { it.isNotBlank() }
+                    ?: offline?.partOfSpeech ?: "word",
+                ipa = freeEntry?.ipa?.takeIf { it.isNotBlank() } ?: offline?.ipa.orEmpty(),
+                difficultyLevel = offline?.difficultyLevel ?: "Intermediate",
+                entryType = offline?.entryType
+                    ?: if (term.trim().contains(' ')) "Expression" else "Single Word",
+                synonyms = freeEntry?.synonyms?.takeIf { it.isNotEmpty() } ?: offline?.synonyms.orEmpty(),
+                examples = freeEntry?.examples?.takeIf { it.isNotEmpty() } ?: offline?.examples.orEmpty(),
+                usageNote = if (diagnostics.isEmpty()) "" else diagnostics.joinToString("; "),
+                source = sources.joinToString(" + ")
+            )
+            if (detail.englishDefinition.isNotBlank() || detail.arabicTranslation.isNotBlank()) {
+                aiCacheDao.put(AiCacheEntity(cacheKey = cacheKey, responseJson = detailToJson(detail)))
+                return AiResult.Success(detail, fromCache = false)
             }
         }
+
+        return AiResult.Error(
+            "Could not get word info. " + diagnostics.joinToString("; ") +
+                ". Check your connection, or add a free Gemini key in Settings. " +
+                "You can still type the meaning and save the word."
+        )
     }
 
     suspend fun extractUsefulVocabulary(text: String): AiResult<List<AiExtractedWord>> {
@@ -185,9 +237,24 @@ class AiVocabularyService(
                 entryType = json.optString("entryType", "Single Word"),
                 synonyms = stringList("synonyms"),
                 examples = stringList("examples"),
-                usageNote = json.optString("usageNote", "")
+                usageNote = json.optString("usageNote", ""),
+                source = json.optString("source", "")
             )
         }
+
+        fun detailToJson(detail: AiWordDetail): String = JSONObject().apply {
+            put("term", detail.term)
+            put("arabicTranslation", detail.arabicTranslation)
+            put("englishDefinition", detail.englishDefinition)
+            put("partOfSpeech", detail.partOfSpeech)
+            put("ipa", detail.ipa)
+            put("difficultyLevel", detail.difficultyLevel)
+            put("entryType", detail.entryType)
+            put("synonyms", org.json.JSONArray(detail.synonyms))
+            put("examples", org.json.JSONArray(detail.examples))
+            put("usageNote", detail.usageNote)
+            put("source", detail.source)
+        }.toString()
 
         fun parseExtractJson(jsonString: String): List<AiExtractedWord> {
             val json = JSONObject(extractJsonObject(jsonString))

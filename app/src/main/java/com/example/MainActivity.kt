@@ -18,8 +18,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -204,7 +208,11 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (isTopLevel && !useRail) {
-                    NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                    NavigationBar(
+                        windowInsets = WindowInsets.navigationBars,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 0.dp
+                    ) {
                         primaryBottomDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
                             NavigationBarItem(
@@ -217,6 +225,13 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                     )
                                 },
                                 label = { Text(dest.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
@@ -246,6 +261,13 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                     )
                                 },
                                 label = { Text(dest.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
@@ -417,7 +439,8 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onTtsPitchChange = viewModel::setTtsPitch,
                                 onTtsVoiceChange = viewModel::setTtsVoiceName,
                                 onAiVoiceEnabledChange = viewModel::setAiVoiceEnabled,
-                                onAiVoiceNameChange = viewModel::setAiVoiceName
+                                onAiVoiceNameChange = viewModel::setAiVoiceName,
+                                onTranscriptSyncOffsetChange = viewModel::setTranscriptSyncOffsetMs
                             )
                         }
 
@@ -485,6 +508,8 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onDownloadSelectedModel = viewModel::downloadModel,
                                 onClearTranscriptStatus = viewModel::clearTranscriptStatus,
                                 onOpenSettings = { navigateTopLevel(Routes.SETTINGS) },
+                                syncOffsetMs = settings.transcriptSyncOffsetMs,
+                                onSyncOffsetChange = viewModel::setTranscriptSyncOffsetMs,
                                 onSaveProgress = { idx, total, posMs ->
                                     viewModel.saveReadingProgress(matId, idx, total, posMs)
                                 },

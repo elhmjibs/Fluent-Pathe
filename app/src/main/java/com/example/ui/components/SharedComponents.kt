@@ -216,15 +216,16 @@ fun ClickableSentenceText(
             val isSaved = cleaned.isNotEmpty() && cleaned in savedWords
             val isCurrentWord = highlightActive && idx == activeWordIndex
             val bgColor = when {
-                isCurrentWord -> MaterialTheme.colorScheme.secondaryContainer
+                // Strong, unmistakable highlight for the word being spoken.
+                isCurrentWord -> MaterialTheme.colorScheme.primary
                 isSaved -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                 else -> Color.Transparent
             }
             Surface(
                 color = bgColor,
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { onWordClick(token) }
             ) {
                 Text(
@@ -232,14 +233,15 @@ fun ClickableSentenceText(
                     fontFamily = SerifFontFamily,
                     fontSize = fontSizeSp.sp,
                     lineHeight = (fontSizeSp * 1.5f).sp,
-                    fontWeight = if (isCurrentWord || isSaved) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (isCurrentWord) FontWeight.Bold
+                        else if (isSaved) FontWeight.SemiBold else FontWeight.Normal,
                     color = when {
-                        isCurrentWord -> MaterialTheme.colorScheme.onSecondaryContainer
+                        isCurrentWord -> MaterialTheme.colorScheme.onPrimary
                         isSaved -> MaterialTheme.colorScheme.onPrimaryContainer
                         highlightActive -> MaterialTheme.colorScheme.onSurface
                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
                     },
-                    modifier = Modifier.padding(horizontal = if (isCurrentWord || isSaved) 4.dp else 1.dp, vertical = 1.dp)
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                 )
             }
         }
@@ -394,7 +396,7 @@ fun WordPopupSheet(
                 Spacer(Modifier.height(12.dp))
             } else {
                 Text(
-                    text = "No offline definition cached for this word yet. Use Gemini AI when online or type your own below.",
+                    text = "No definition yet. Tap below to get word info free (AI if you added a key, otherwise free dictionary + Arabic translation), or type your own.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -432,7 +434,11 @@ fun WordPopupSheet(
                 }
                 is WordPopupAiState.Loaded -> {
                     Text(
-                        text = if (ai.fromCache) "Loaded from local AI cache" else "Generated with Gemini AI & cached offline",
+                        text = buildString {
+                            append(ai.detail.source.ifBlank { "Word info" })
+                            append(if (ai.fromCache) " · from cache" else " · saved to cache")
+                            if (ai.detail.usageNote.isNotBlank()) append("\n").append(ai.detail.usageNote)
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.tertiary
                     )
@@ -446,7 +452,7 @@ fun WordPopupSheet(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Generate Definition, Arabic & Examples with AI")
+                        Text("Get word info — AI or free dictionary")
                     }
                 }
             }

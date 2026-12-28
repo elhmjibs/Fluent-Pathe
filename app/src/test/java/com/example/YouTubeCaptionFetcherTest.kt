@@ -35,19 +35,24 @@ class YouTubeCaptionFetcherTest {
     }
 
     @Test
-    fun trackSelection_prefersEnglishManualThenEnglishAsr() {
+    fun trackSelection_prefersEnglishAsrWordTimingThenEnglishManual() {
         val germanManual = YouTubeCaptionTrack("https://example.com/de", "de", null, "German")
         val englishAsr = YouTubeCaptionTrack("https://example.com/en-asr", "en", "asr", "English (auto-generated)")
         val englishManual = YouTubeCaptionTrack("https://example.com/en", "en", null, "English")
         val englishGbManual = YouTubeCaptionTrack("https://example.com/en-gb", "en-GB", null, "English (UK)")
 
+        // ASR first: genuine per-word timings keep highlighting in sync.
         assertEquals(
-            englishManual,
+            englishAsr,
             YouTubeCaptionParser.selectCaptionTrack(listOf(germanManual, englishAsr, englishManual))
         )
         assertEquals(
-            englishGbManual,
+            englishAsr,
             YouTubeCaptionParser.selectCaptionTrack(listOf(englishAsr, englishGbManual))
+        )
+        assertEquals(
+            englishManual,
+            YouTubeCaptionParser.selectCaptionTrack(listOf(germanManual, englishManual))
         )
         assertEquals(
             englishAsr,

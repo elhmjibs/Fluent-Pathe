@@ -5,7 +5,6 @@ import android.net.Uri
 import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -83,7 +83,9 @@ import com.example.core.AudioPlaybackState
 import com.example.core.AudioPlayerController
 import com.example.core.SubtitleParser
 import com.example.core.TimingSource
+import com.example.core.PositionInterpolator
 import com.example.core.TranscriptSyncEngine
+import com.example.core.TranscriptTiming
 import com.example.core.YouTubePlayerState
 import com.example.core.transcription.ModelRegistry
 import com.example.core.transcription.ModelState
@@ -123,6 +125,8 @@ fun VideoPlayerScreen(
     onDownloadSelectedModel: (String) -> Unit,
     onClearTranscriptStatus: () -> Unit,
     onOpenSettings: () -> Unit,
+    syncOffsetMs: Int = 0,
+    onSyncOffsetChange: (Int) -> Unit = {},
     onSaveProgress: (sentenceIndex: Int, total: Int, positionMs: Long) -> Unit,
     onBack: () -> Unit
 ) {
@@ -142,8 +146,18 @@ fun VideoPlayerScreen(
     var ytState by remember(videoId) { mutableStateOf<YouTubePlayerState>(YouTubePlayerState.Idle) }
     var audioWasPlayingBeforePopup by remember { mutableStateOf(false) }
 
-    var currentPosMs by remember(material?.id) { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var currentPosMs by remember(material?.id) { mutableLongStateOf(0L) }
+    // Smooth position between player polls (YouTube reports ~every 100 ms,
+    // local player is polled): interpolate with wall clock x playback rate.
+    val interpolator = remember(material?.id) { PositionInterpolator() }
+    var displayPosMs by remember(material?.id) { mutableLongStateOf(0L) }
+    var autoFollow by remember(material?.id) { mutableStateOf(true) }
+    fun anchorPosition(ms: Long, playing: Boolean) {
+        currentPosMs = ms
+        interpolator.anchor(ms, System.currentTimeMillis(), playing, playbackSpeed)
+        displayPosMs = ms
+    }
     var transcriptQuery by remember { mutableStateOf("") }
     var showManualDialog by remember { mutableStateOf(false) }
     var showModelDownloadDialog by remember { mutableStateOf(false) }
@@ -173,10 +187,26 @@ fun VideoPlayerScreen(
 
     // Poll local player position for timestamp-synchronized subtitles
     LaunchedEffect(isLocalMediaMode, audioState.isPlaying) {
-        while (isLocalMediaMode && audioState.isPlaying) {
-            currentPosMs = audioPlayer.pollPosition()
-            delay(250L)
+        if (isLocalMediaMode) {
+            interpolator.setPlaying(audioState.isPlaying, System.currentTimeMillis())
+            while (audioState.isPlaying) {
+                anchorPosition(audioPlayer.pollPosition(), playing = true)
+                delay(100L)
+            }
+            anchorPosition(audioPlayer.pollPosition(), playing = false)
         }
+    }
+
+    // Ticker: advance the displayed position smoothly while playing.
+    val isPlayingNow = if (isLocalMediaMode) audioState.isPlaying
+        else ytState is YouTubePlayerState.Playing
+    LaunchedEffect(isPlayingNow) {
+        interpolator.setPlaying(isPlayingNow, System.currentTimeMillis())
+        while (isPlayingNow) {
+            displayPosMs = interpolator.positionAt(System.currentTimeMillis())
+            delay(50L)
+        }
+        displayPosMs = interpolator.positionAt(System.currentTimeMillis())
     }
 
     // Register resume handler so closing WordPopupSheet genuinely resumes from the paused position
@@ -212,13 +242,14 @@ fun VideoPlayerScreen(
 
     fun seekMedia(ms: Long) {
         if (ms < 0L) return
-        currentPosMs = ms
+        anchorPosition(ms, playing = isPlayingNow)
         if (isLocalMediaMode) audioPlayer.seekTo(ms)
         else ytController.seekTo(ms)
     }
 
     fun setMediaSpeed(speed: Float) {
         playbackSpeed = speed
+        interpolator.setRate(speed, System.currentTimeMillis())
         if (isLocalMediaMode) audioPlayer.setSpeed(speed)
         else ytController.setPlaybackRate(speed)
     }
@@ -232,11 +263,14 @@ fun VideoPlayerScreen(
         }
     }
 
-    val activeCueIndex = remember(cues, currentPosMs) {
-        TranscriptSyncEngine.findActiveCueIndex(cues, currentPosMs)
+    val effectivePosMs = TranscriptTiming.effectivePositionMs(displayPosMs, syncOffsetMs)
+    val activeCueIndex = remember(cues, effectivePosMs) {
+        TranscriptSyncEngine.findActiveCueIndex(cues, effectivePosMs)
     }
-    val activeWordIndex = remember(cues, activeCueIndex, currentPosMs) {
-        TranscriptSyncEngine.findActiveWordIndex(cues.getOrNull(activeCueIndex), currentPosMs)
+    // Genuine word timing when the track provides it; otherwise an honestly
+    // labeled estimate distributed across the sentence (see caption below).
+    val activeWordIndex = remember(cues, activeCueIndex, effectivePosMs) {
+        TranscriptSyncEngine.findActiveOrEstimatedWordIndex(cues.getOrNull(activeCueIndex), effectivePosMs)
     }
 
     val indexedFilteredCues = remember(cues, transcriptQuery) {
@@ -245,10 +279,19 @@ fun VideoPlayerScreen(
         else all.filter { (_, item) -> item.cue.text.contains(transcriptQuery, ignoreCase = true) }
     }
 
-    LaunchedEffect(activeCueIndex, transcriptQuery) {
+    // Manual scroll pauses auto-follow (resume with the Follow chip).
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) autoFollow = false
+        }
+    }
+    LaunchedEffect(activeCueIndex, transcriptQuery, autoFollow) {
         if (activeCueIndex >= 0 && transcriptQuery.isBlank() && activeCueIndex < cues.size) {
-            listState.animateScrollToItem(activeCueIndex)
-            material?.id?.let { onSaveProgress(activeCueIndex, cues.size, currentPosMs) }
+            if (autoFollow && !listState.isScrollInProgress) {
+                // Negative offset keeps the previous lines visible as context.
+                listState.animateScrollToItem(activeCueIndex, scrollOffset = -160)
+            }
+            material?.id?.let { onSaveProgress(activeCueIndex, cues.size, displayPosMs) }
         }
     }
 
@@ -409,8 +452,14 @@ fun VideoPlayerScreen(
                     YouTubeEmbedPlayer(
                         videoId = videoId,
                         controller = ytController,
-                        onTimeUpdateMs = { ms -> currentPosMs = ms },
+                        onTimeUpdateMs = { ms ->
+                            anchorPosition(ms, playing = ytState is YouTubePlayerState.Playing)
+                        },
                         onStateChange = { state -> ytState = state },
+                        onPlaybackRateChange = { rate ->
+                            playbackSpeed = rate
+                            interpolator.setRate(rate, System.currentTimeMillis())
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
@@ -529,6 +578,35 @@ fun VideoPlayerScreen(
                 }
 
                 if (cues.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Sync", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(
+                            onClick = { onSyncOffsetChange((syncOffsetMs - 100).coerceIn(-2000, 2000)) },
+                            modifier = Modifier.testTag("sync_offset_minus")
+                        ) { Text("−0.1s") }
+                        Text(
+                            "%+.1fs".format(syncOffsetMs / 1000f),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = MonoFontFamily
+                        )
+                        OutlinedButton(
+                            onClick = { onSyncOffsetChange((syncOffsetMs + 100).coerceIn(-2000, 2000)) },
+                            modifier = Modifier.testTag("sync_offset_plus")
+                        ) { Text("+0.1s") }
+                        Spacer(Modifier.weight(1f))
+                        if (!autoFollow) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { autoFollow = true },
+                                label = { Text("Follow transcript", style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier.testTag("transcript_follow_chip")
+                            )
+                        }
+                    }
                     val timingCaption = when (provenance) {
                         TimingProvenance.ENGINE_TOKEN_DERIVED ->
                             "Word timing (Whisper tokens) — derived locally from whisper.cpp token timestamps."
@@ -537,7 +615,7 @@ fun VideoPlayerScreen(
                         TimingProvenance.CAPTION_TRACK_WORDS ->
                             "Word timing (YouTube captions) — per-word offsets from the caption track."
                         TimingProvenance.SENTENCE_ONLY ->
-                            "Sentence sync only — active sentence highlights without simulated word timing."
+                            "Word highlight is estimated from sentence timing (this caption track has no per-word times). Use − / + below if it feels early or late."
                         TimingProvenance.UNTIMED ->
                             "Untimed text — playback auto-sync requires SRT/VTT or offline Whisper transcription."
                     }
@@ -691,8 +769,8 @@ fun VideoPlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("transcript_list"),
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(
                         indexedFilteredCues,
@@ -704,15 +782,13 @@ fun VideoPlayerScreen(
                         val cueHasRealWords = cue.timingSource == TimingSource.WORD.name && cueWithWords.words.isNotEmpty()
                         val cueProvenance = TimingProvenance.fromString(cue.timingProvenance)
 
+                        // Flowing transcript: paragraphs of complete text, not
+                        // chopped sentence cards. Active paragraph gets a soft
+                        // tint; the spoken word itself is highlighted strongly.
                         Surface(
-                            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                            else MaterialTheme.colorScheme.surfaceContainerLowest,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(
-                                width = if (isCurrent) 1.5.dp else 1.dp,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant
-                            ),
+                            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else Color.Transparent,
+                            shape = MaterialTheme.shapes.large,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(MaterialTheme.shapes.medium)
@@ -722,7 +798,7 @@ fun VideoPlayerScreen(
                                 )
                                 .testTag("transcript_cue_${origIdx}")
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -736,6 +812,13 @@ fun VideoPlayerScreen(
                                         else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (isCurrent && !cueHasRealWords && isTimed) {
+                                            Text(
+                                                text = "Estimated word timing",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         if (cueHasRealWords) {
                                             Text(
                                                 text = when (cueProvenance) {
@@ -767,7 +850,7 @@ fun VideoPlayerScreen(
                                     fontSizeSp = 16.5f,
                                     savedWords = savedWords,
                                     highlightActive = isCurrent,
-                                    activeWordIndex = if (isCurrent && cueHasRealWords) activeWordIndex else -1,
+                                    activeWordIndex = if (isCurrent) activeWordIndex else -1,
                                     onWordClick = { rawWord ->
                                         pauseForWordPopup()
                                         onWordClick(rawWord, cue.text)
