@@ -46,7 +46,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.core.SubtitleParser
 import com.example.core.ThemeMode
-import com.example.core.configureAppCheck
 import com.example.ui.components.WordPopupSheet
 import com.example.ui.navigation.Routes
 import com.example.ui.navigation.allRailDestinations
@@ -73,9 +72,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // STEP 1: Mandatory Firebase App Check wiring with launch intent before UI or Firebase ops
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         parseIntent(intent)
@@ -417,7 +413,11 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onNewWordsPerDayChange = viewModel::setNewWordsPerDay,
                                 onNotificationTimeChange = viewModel::setNotificationTime,
                                 onArticleTopicsChange = viewModel::setArticleTopics,
-                                onEnglishLevelChange = viewModel::setEnglishLevel
+                                onEnglishLevelChange = viewModel::setEnglishLevel,
+                                onTtsPitchChange = viewModel::setTtsPitch,
+                                onTtsVoiceChange = viewModel::setTtsVoiceName,
+                                onAiVoiceEnabledChange = viewModel::setAiVoiceEnabled,
+                                onAiVoiceNameChange = viewModel::setAiVoiceName
                             )
                         }
 
