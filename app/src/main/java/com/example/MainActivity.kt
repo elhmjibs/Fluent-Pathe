@@ -118,6 +118,15 @@ class MainActivity : ComponentActivity() {
                     incomingSharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 }
             }
+            Intent.ACTION_VIEW -> {
+                val data = intent.data
+                if (data != null) {
+                    val linkedUrl = data.getQueryParameter("url") ?: data.toString()
+                    if (SubtitleParser.isValidYouTubeUrl(linkedUrl)) {
+                        incomingSharedText = linkedUrl
+                    }
+                }
+            }
         }
         intent.getStringExtra("navigate_to")?.let { route ->
             incomingNavRoute = route
@@ -144,6 +153,9 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
     val aiHelperState by viewModel.aiHelperState.collectAsStateWithLifecycle()
     val schedules by viewModel.notificationSchedules.collectAsStateWithLifecycle()
     val pendingNavRoute by viewModel.pendingNavRoute.collectAsStateWithLifecycle()
+    val transcriptStatus by viewModel.transcriptStatus.collectAsStateWithLifecycle()
+    val backendTestState by viewModel.backendTestState.collectAsStateWithLifecycle()
+    val resumeMediaHolder = remember { object { var action: () -> Unit = {} } }
 
     val savedWordSet = remember(vocabulary) {
         vocabulary.map { SubtitleParser.normalizeTerm(it.vocab.term) }.toSet()
@@ -344,7 +356,10 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onToggleSchedule = viewModel::toggleReminderSchedule,
                                 onDeleteSchedule = viewModel::deleteReminderSchedule,
                                 onTestNotification = viewModel::sendTestNotificationNow,
-                                onTestVoice = { viewModel.ttsController.speakWord("Welcome to FluentPath. Steady daily practice leads to lasting fluency.") }
+                                onTestVoice = { viewModel.ttsController.speakWord("Welcome to FluentPath. Steady daily practice leads to lasting fluency.") },
+                                backendTestState = backendTestState,
+                                onSaveTranscriptionConfig = viewModel::saveTranscriptionConfig,
+                                onTestTranscriptionBackend = viewModel::testTranscriptionBackend
                             )
                         }
 
@@ -386,18 +401,26 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                         ) { entry ->
                             val matId = entry.arguments?.getLong("materialId") ?: 0L
                             val mat by viewModel.observeMaterial(matId).collectAsStateWithLifecycle(initialValue = null)
-                            val cues by viewModel.observeSubtitles(matId).collectAsStateWithLifecycle(initialValue = emptyList())
+                            val cues by viewModel.observeSubtitlesWithWords(matId).collectAsStateWithLifecycle(initialValue = emptyList())
                             VideoPlayerScreen(
                                 material = mat,
                                 cues = cues,
                                 savedWords = savedWordSet,
                                 audioPlayer = viewModel.audioPlayer,
                                 audioState = audioState,
+                                transcriptStatus = transcriptStatus,
+                                backendConfigured = settings.transcriptionBackendUrl.isNotBlank(),
                                 onWordClick = { word, sentence ->
                                     viewModel.openWordPopup(word, sentence, mat?.title ?: "Video", matId)
                                 },
+                                onRegisterResumeCallback = { callback ->
+                                    resumeMediaHolder.action = callback
+                                },
                                 onImportSubtitleUri = { uri -> viewModel.importSubtitlesForMaterial(context, matId, uri) },
                                 onAttachManualTranscript = { text -> viewModel.attachManualTranscript(matId, text) },
+                                onRequestBackendTranscript = viewModel::requestBackendTranscript,
+                                onClearTranscriptStatus = viewModel::clearTranscriptStatus,
+                                onOpenSettings = { navigateTopLevel(Routes.SETTINGS) },
                                 onSaveProgress = { idx, total, posMs ->
                                     viewModel.saveReadingProgress(matId, idx, total, posMs)
                                 },
@@ -439,8 +462,12 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
             onEnrichAi = { viewModel.enrichPopupWithAi(forceRefresh = false) },
             onSave = { ar, def, pos, ipa, syn, ex, updateDup ->
                 viewModel.saveWordFromPopup(ar, def, pos, ipa, syn, ex, updateDup)
+                resumeMediaHolder.action()
             },
-            onDismiss = viewModel::dismissWordPopup
+            onDismiss = {
+                viewModel.dismissWordPopup()
+                resumeMediaHolder.action()
+            }
         )
     }
 }

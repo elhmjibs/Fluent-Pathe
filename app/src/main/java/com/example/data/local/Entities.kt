@@ -65,7 +65,30 @@ data class SubtitleCueEntity(
     val orderIndex: Int,
     val startMs: Long,
     val endMs: Long,
-    val text: String
+    val text: String,
+    /** WORD, SENTENCE, or UNTIMED — never fabricate WORD timings when only cue timings exist. */
+    val timingSource: String = "SENTENCE"
+)
+
+@Entity(
+    tableName = "subtitle_words",
+    foreignKeys = [
+        ForeignKey(
+            entity = SubtitleCueEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["cueId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("cueId")]
+)
+data class SubtitleWordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val cueId: Long,
+    val orderIndex: Int,
+    val word: String,
+    val startMs: Long,
+    val endMs: Long
 )
 
 @Entity(

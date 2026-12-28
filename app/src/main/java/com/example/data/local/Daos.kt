@@ -19,6 +19,15 @@ data class VocabWithDetails(
     val synonyms: List<VocabSynonymEntity> = emptyList()
 )
 
+data class SubtitleCueWithWords(
+    @Embedded val cue: SubtitleCueEntity,
+    @Relation(parentColumn = "id", entityColumn = "cueId")
+    val words: List<SubtitleWordEntity> = emptyList()
+) {
+    val sortedWords: List<SubtitleWordEntity>
+        get() = words.sortedBy { it.orderIndex }
+}
+
 @Dao
 interface CollectionDao {
     @Query("SELECT * FROM collections ORDER BY name ASC")
@@ -57,6 +66,10 @@ interface LearningMaterialDao {
     @Query("UPDATE learning_materials SET progressPercent = :progress, isCompleted = :completed, lastStudiedAt = :timestamp WHERE id = :id")
     suspend fun updateProgress(id: Long, progress: Int, completed: Boolean, timestamp: Long)
 
+    @Transaction
+    @Query("SELECT * FROM subtitles WHERE materialId = :materialId ORDER BY orderIndex ASC")
+    fun observeSubtitlesWithWords(materialId: Long): Flow<List<SubtitleCueWithWords>>
+
     @Query("SELECT * FROM subtitles WHERE materialId = :materialId ORDER BY orderIndex ASC")
     fun observeSubtitles(materialId: Long): Flow<List<SubtitleCueEntity>>
 
@@ -66,8 +79,28 @@ interface LearningMaterialDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubtitles(cues: List<SubtitleCueEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSubtitle(cue: SubtitleCueEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSubtitleWords(words: List<SubtitleWordEntity>)
+
     @Query("DELETE FROM subtitles WHERE materialId = :materialId")
     suspend fun deleteSubtitles(materialId: Long)
+
+    @Transaction
+    suspend fun replaceSubtitlesWithWords(
+        materialId: Long,
+        items: List<Pair<SubtitleCueEntity, List<SubtitleWordEntity>>>
+    ) {
+        deleteSubtitles(materialId)
+        for ((cue, words) in items) {
+            val cueId = insertSubtitle(cue.copy(materialId = materialId))
+            if (words.isNotEmpty()) {
+                insertSubtitleWords(words.map { it.copy(cueId = cueId) })
+            }
+        }
+    }
 
     @Query("SELECT * FROM reading_progress WHERE materialId = :materialId LIMIT 1")
     suspend fun getReadingProgress(materialId: Long): ReadingProgressEntity?

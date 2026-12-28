@@ -12,4 +12,5 @@ class AppContainer(context: Context) {
     val aiService: AiVocabularyService = AiVocabularyService(database.aiCacheDao())
     val ttsController: TtsController = TtsController(appContext)
     val audioPlayer: AudioPlayerController = AudioPlayerController(appContext)
+    val transcriptionRepository: TranscriptionRepository = TranscriptionRepository(appContext)
 }

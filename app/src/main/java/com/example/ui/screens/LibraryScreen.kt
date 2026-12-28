@@ -23,8 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
@@ -49,10 +49,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -367,7 +367,7 @@ private fun LibraryItemCard(
     val icon: ImageVector = when (item.contentType.uppercase()) {
         "YOUTUBE" -> Icons.Rounded.SmartDisplay
         "STORY" -> Icons.Rounded.AutoStories
-        "ARTICLE" -> Icons.Rounded.Article
+        "ARTICLE" -> Icons.AutoMirrored.Rounded.Article
         "PDF" -> Icons.Rounded.PictureAsPdf
         "SRT", "VTT" -> Icons.Rounded.Subtitles
         "AUDIO" -> Icons.Rounded.AudioFile
@@ -494,7 +494,7 @@ private fun AddMaterialSheet(
         ) {
             Text("Add Learning Material", style = MaterialTheme.typography.headlineLarge)
 
-            TabRow(selectedTabIndex = tabIndex) {
+            PrimaryTabRow(selectedTabIndex = tabIndex) {
                 Tab(selected = tabIndex == 0, onClick = { tabIndex = 0 }, text = { Text("YouTube") })
                 Tab(selected = tabIndex == 1, onClick = { tabIndex = 1 }, text = { Text("Text / Story") })
                 Tab(selected = tabIndex == 2, onClick = { tabIndex = 2 }, text = { Text("Import File") })
@@ -502,11 +502,20 @@ private fun AddMaterialSheet(
 
             when (tabIndex) {
                 0 -> {
+                    val extractedId = remember(ytUrl) { com.example.core.SubtitleParser.extractYouTubeVideoId(ytUrl) }
+                    val showUrlError = ytUrl.isNotBlank() && extractedId == null
                     OutlinedTextField(
                         value = ytUrl,
                         onValueChange = { ytUrl = it },
                         label = { Text("YouTube URL") },
-                        placeholder = { Text("https://youtu.be/...") },
+                        placeholder = { Text("https://youtu.be/... or youtube.com/watch?v=...") },
+                        isError = showUrlError,
+                        supportingText = {
+                            when {
+                                showUrlError -> Text("Enter a valid YouTube link (watch?v=, youtu.be/, shorts/, embed/, or live/).")
+                                extractedId != null -> Text("Valid video ID detected: $extractedId")
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -534,6 +543,7 @@ private fun AddMaterialSheet(
                     )
                     Button(
                         onClick = { onAddYouTube(ytUrl, ytTitle, ytSubs, selectedCollectionId.value) },
+                        enabled = extractedId != null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("add_youtube_submit_button")

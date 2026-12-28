@@ -51,11 +51,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.example.core.ThemeMode
+import com.example.core.TranscriptionEngine
 import com.example.core.TtsState
 import com.example.core.UserSettings
 import com.example.data.local.NotificationScheduleEntity
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.viewmodel.BackendTestState
 
 @Composable
 fun SettingsScreen(
@@ -73,6 +78,9 @@ fun SettingsScreen(
     onDeleteSchedule: (NotificationScheduleEntity) -> Unit,
     onTestNotification: () -> Unit,
     onTestVoice: () -> Unit,
+    backendTestState: BackendTestState = BackendTestState.Idle,
+    onSaveTranscriptionConfig: (url: String, engineId: String, token: String) -> Unit = { _, _, _ -> },
+    onTestTranscriptionBackend: (url: String, token: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -278,6 +286,104 @@ fun SettingsScreen(
                         )
                         IconButton(onClick = { onDeleteSchedule(schedule) }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete reminder")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Optional Self-Hosted Transcription Backend (Whisper / faster-whisper / WhisperX)
+        item {
+            var backendUrl by remember(settings.transcriptionBackendUrl) { mutableStateOf(settings.transcriptionBackendUrl) }
+            var selectedEngine by remember(settings.transcriptionEngine) { mutableStateOf(settings.transcriptionEngine) }
+            var bearerToken by remember(settings.transcriptionBearerToken) { mutableStateOf(settings.transcriptionBearerToken) }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Transcription Backend (Optional)", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        if (settings.transcriptionBackendUrl.isBlank()) {
+                            "Not configured. FluentPath uses local SRT/VTT subtitle import and pasted transcripts by default. To enable automated audio transcription or WhisperX word-level alignment, connect your own HTTPS backend (see docs/TRANSCRIPTION_BACKEND.md)."
+                        } else {
+                            "Connected to your configured HTTPS backend. Authorized captions and audio uploads use this endpoint only."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = backendUrl,
+                        onValueChange = { backendUrl = it },
+                        label = { Text("Backend HTTPS URL") },
+                        placeholder = { Text("https://whisper.yourdomain.com") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_transcription_url_input")
+                    )
+                    OutlinedTextField(
+                        value = bearerToken,
+                        onValueChange = { bearerToken = it },
+                        label = { Text("Optional access token (stored locally)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_transcription_token_input")
+                    )
+                    Text("Preferred engine", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TranscriptionEngine.entries.forEach { eng ->
+                            FilterChip(
+                                selected = selectedEngine == eng.id,
+                                onClick = { selectedEngine = eng.id },
+                                label = { Text(eng.id, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    when (backendTestState) {
+                        BackendTestState.Idle -> Unit
+                        BackendTestState.Checking -> {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text("Checking backend health...", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        is BackendTestState.Online -> {
+                            Text(
+                                "Online — engine: ${backendTestState.engine} (word alignment: ${if (backendTestState.wordAlignmentAvailable) "available" else "unavailable"})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        is BackendTestState.Error -> {
+                            Text(
+                                backendTestState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onSaveTranscriptionConfig(backendUrl, selectedEngine, bearerToken) },
+                            modifier = Modifier.testTag("settings_save_transcription_button")
+                        ) {
+                            Text("Save")
+                        }
+                        OutlinedButton(
+                            onClick = { onTestTranscriptionBackend(backendUrl, bearerToken) },
+                            enabled = backendUrl.isNotBlank(),
+                            modifier = Modifier.testTag("settings_test_transcription_button")
+                        ) {
+                            Text("Test Connection")
                         }
                     }
                 }

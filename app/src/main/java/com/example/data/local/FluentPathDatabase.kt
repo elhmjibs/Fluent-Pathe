@@ -12,6 +12,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CollectionEntity::class,
         LearningMaterialEntity::class,
         SubtitleCueEntity::class,
+        SubtitleWordEntity::class,
         ReadingProgressEntity::class,
         VocabEntity::class,
         VocabExampleEntity::class,
@@ -22,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AiCacheEntity::class,
         UserPreferenceEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class FluentPathDatabase : RoomDatabase() {
@@ -38,10 +39,27 @@ abstract class FluentPathDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: FluentPathDatabase? = null
 
-        // Explicit migration registry ready for future schema upgrades without destroying user data
+        /**
+         * Non-destructive v1 -> v2 migration: adds timingSource to subtitles and creates
+         * subtitle_words table without modifying or deleting any vocabulary, materials, or review history.
+         */
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // Reserved for future non-destructive schema changes
+                db.execSQL("ALTER TABLE subtitles ADD COLUMN timingSource TEXT NOT NULL DEFAULT 'SENTENCE'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS subtitle_words (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        cueId INTEGER NOT NULL,
+                        orderIndex INTEGER NOT NULL,
+                        word TEXT NOT NULL,
+                        startMs INTEGER NOT NULL,
+                        endMs INTEGER NOT NULL,
+                        FOREIGN KEY(cueId) REFERENCES subtitles(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_subtitle_words_cueId ON subtitle_words(cueId)")
             }
         }
 
@@ -52,7 +70,7 @@ abstract class FluentPathDatabase : RoomDatabase() {
                     FluentPathDatabase::class.java,
                     "fluentpath.db"
                 )
-                    .addMigrations()
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { INSTANCE = it }
             }

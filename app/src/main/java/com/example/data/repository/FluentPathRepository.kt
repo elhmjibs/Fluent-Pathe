@@ -22,9 +22,26 @@ import com.example.data.local.VocabSynonymEntity
 import com.example.data.local.VocabWithDetails
 import kotlinx.coroutines.flow.Flow
 
+import com.example.core.SubtitleFormat
+import com.example.core.SubtitleParseResult
+import com.example.core.TimingSource
+import com.example.data.local.SubtitleCueWithWords
+import com.example.data.local.SubtitleWordEntity
+
 sealed interface SaveVocabResult {
     data class Created(val id: Long) : SaveVocabResult
     data class DuplicateFound(val existing: VocabEntity) : SaveVocabResult
+}
+
+sealed interface AttachTranscriptResult {
+    data class Success(
+        val cueCount: Int,
+        val wordTimedCueCount: Int,
+        val format: SubtitleFormat,
+        val warnings: List<String> = emptyList()
+    ) : AttachTranscriptResult
+
+    data class Failure(val message: String) : AttachTranscriptResult
 }
 
 data class VocabDraft(
@@ -56,6 +73,7 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
 
     fun observeMaterial(id: Long): Flow<LearningMaterialEntity?> = db.learningMaterialDao().observeById(id)
     fun observeSubtitles(materialId: Long): Flow<List<SubtitleCueEntity>> = db.learningMaterialDao().observeSubtitles(materialId)
+    fun observeSubtitlesWithWords(materialId: Long): Flow<List<SubtitleCueWithWords>> = db.learningMaterialDao().observeSubtitlesWithWords(materialId)
     fun observeVocabDetail(id: Long): Flow<VocabWithDetails?> = db.vocabDao().observeByIdWithDetails(id)
     fun observeVocabHistory(vocabId: Long): Flow<List<ReviewEventEntity>> = db.reviewDao().observeEventsForVocab(vocabId)
 
@@ -117,16 +135,16 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
             }
         )
 
-        // Starter YouTube placeholder note showing honest NEEDS_CAPTIONS flow
+        // Starter YouTube guide card (no broken placeholder URL)
         db.learningMaterialDao().insert(
             LearningMaterialEntity(
                 title = "Share Any YouTube Video Here",
                 contentType = "YOUTUBE",
-                sourceRef = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                sourceRef = "",
                 youtubeVideoId = null,
                 extractedText = "",
                 processingStatus = "NEEDS_CAPTIONS",
-                statusNote = "Tip: Open YouTube, tap Share, and choose FluentPath. Then import an SRT/VTT file or paste the transcript to sync word-by-word.",
+                statusNote = "Tip: Open YouTube, tap Share, and choose FluentPath — or add a YouTube URL in Library. Import an SRT/VTT file or configure a WhisperX backend in Settings for transcripts.",
                 collectionId = colSpeaking,
                 category = "Video"
             )
@@ -288,16 +306,37 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
         youtubeVideoId: String? = null,
         statusNote: String = ""
     ): Long {
-        val parsedCues: List<ParsedCue> = when {
-            contentType in setOf("SRT", "VTT") -> SubtitleParser.parseSubtitles(extractedText)
-            extractedText.isNotBlank() -> SubtitleParser.splitPlainTextToCues(extractedText)
+        val parseOutcome = when {
+            contentType in setOf("SRT", "VTT") -> SubtitleParser.parseStrict(extractedText, filenameHint = "file.${contentType.lowercase()}")
+            contentType == "YOUTUBE" && extractedText.isNotBlank() -> SubtitleParser.parseStrict(extractedText)
+            extractedText.isNotBlank() -> SubtitleParseResult.Success(
+                cues = SubtitleParser.splitPlainTextToCues(extractedText),
+                format = SubtitleFormat.UNTIMED_TEXT,
+                hasWordTimings = false
+            )
+            else -> null
+        }
+        val parsedCues: List<ParsedCue> = when (parseOutcome) {
+            is SubtitleParseResult.Success -> parseOutcome.cues
             else -> emptyList()
         }
         val status = when {
             contentType == "YOUTUBE" && parsedCues.isEmpty() -> "NEEDS_CAPTIONS"
             contentType == "AUDIO" && parsedCues.isEmpty() -> "READY"
             parsedCues.isEmpty() && extractedText.isBlank() -> "NEEDS_CAPTIONS"
+            parseOutcome is SubtitleParseResult.Error -> "ERROR"
             else -> "READY"
+        }
+        val computedNote = statusNote.ifBlank {
+            when {
+                parseOutcome is SubtitleParseResult.Error -> parseOutcome.message
+                status == "NEEDS_CAPTIONS" -> "No transcript attached yet. Import an SRT/VTT file, paste transcript text, or use a configured Whisper backend in Settings."
+                parseOutcome is SubtitleParseResult.Success && parseOutcome.hasWordTimings ->
+                    "Imported ${parsedCues.size} cues with word-level timing (${parseOutcome.format.label})."
+                parseOutcome is SubtitleParseResult.Success && parseOutcome.format == SubtitleFormat.UNTIMED_TEXT && contentType == "YOUTUBE" ->
+                    "Attached ${parsedCues.size} untimed sentences (no timestamps). Auto-sync requires SRT/VTT or WhisperX alignment."
+                else -> ""
+            }
         }
         val materialId = db.learningMaterialDao().insert(
             LearningMaterialEntity(
@@ -307,57 +346,114 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
                 youtubeVideoId = youtubeVideoId,
                 extractedText = extractedText.trim(),
                 processingStatus = status,
-                statusNote = statusNote.ifBlank {
-                    if (status == "NEEDS_CAPTIONS") {
-                        "Automatic YouTube captions are not directly extracted. Import an SRT/VTT file or paste the transcript below."
-                    } else ""
-                },
+                statusNote = computedNote,
                 category = category,
                 collectionId = collectionId
             )
         )
         if (parsedCues.isNotEmpty()) {
-            db.learningMaterialDao().insertSubtitles(
-                parsedCues.map {
-                    SubtitleCueEntity(
-                        materialId = materialId,
-                        orderIndex = it.orderIndex,
-                        startMs = it.startMs,
-                        endMs = it.endMs,
-                        text = it.text
-                    )
-                }
-            )
+            persistParsedCues(materialId, parsedCues)
         }
         return materialId
     }
 
-    suspend fun attachSubtitlesToMaterial(materialId: Long, rawSubtitles: String): Int {
-        val cues = SubtitleParser.parseSubtitles(rawSubtitles)
-        if (cues.isEmpty()) return 0
-        db.learningMaterialDao().deleteSubtitles(materialId)
-        db.learningMaterialDao().insertSubtitles(
-            cues.map {
-                SubtitleCueEntity(
-                    materialId = materialId,
-                    orderIndex = it.orderIndex,
-                    startMs = it.startMs,
-                    endMs = it.endMs,
-                    text = it.text
+    suspend fun attachSubtitlesToMaterial(
+        materialId: Long,
+        rawSubtitles: String,
+        filenameHint: String? = null
+    ): AttachTranscriptResult {
+        return when (val parsed = SubtitleParser.parseStrict(rawSubtitles, filenameHint)) {
+            is SubtitleParseResult.Error -> AttachTranscriptResult.Failure(parsed.message)
+            is SubtitleParseResult.Success -> {
+                val wordTimedCount = parsed.cues.count { it.words.isNotEmpty() }
+                persistParsedCues(materialId, parsed.cues)
+                val existing = db.learningMaterialDao().getById(materialId)
+                if (existing != null) {
+                    val summaryNote = buildString {
+                        when {
+                            parsed.format == SubtitleFormat.UNTIMED_TEXT ->
+                                append("Attached ${parsed.cues.size} untimed sentence(s). Import SRT/VTT or aligned captions for timestamp sync.")
+                            wordTimedCount > 0 ->
+                                append("Imported ${parsed.cues.size} cues (${parsed.format.label}) with word-level timing on $wordTimedCount cue(s).")
+                            else ->
+                                append("Imported ${parsed.cues.size} cues (${parsed.format.label}) with sentence-level timing.")
+                        }
+                        if (parsed.warnings.isNotEmpty()) {
+                            append(" ")
+                            append(parsed.warnings.joinToString(" "))
+                        }
+                    }
+                    db.learningMaterialDao().update(
+                        existing.copy(
+                            extractedText = parsed.cues.joinToString(" ") { it.text },
+                            processingStatus = "READY",
+                            statusNote = summaryNote
+                        )
+                    )
+                }
+                AttachTranscriptResult.Success(
+                    cueCount = parsed.cues.size,
+                    wordTimedCueCount = wordTimedCount,
+                    format = parsed.format,
+                    warnings = parsed.warnings
                 )
             }
-        )
+        }
+    }
+
+    suspend fun replaceTranscriptFromBackend(
+        materialId: Long,
+        cues: List<ParsedCue>,
+        engineUsed: String,
+        warnings: List<String> = emptyList()
+    ): AttachTranscriptResult {
+        if (cues.isEmpty()) {
+            return AttachTranscriptResult.Failure("No transcript cues were returned by the transcription backend.")
+        }
+        val wordTimedCount = cues.count { it.words.isNotEmpty() }
+        persistParsedCues(materialId, cues)
         val existing = db.learningMaterialDao().getById(materialId)
         if (existing != null) {
+            val modeLabel = if (wordTimedCount > 0) "word-level timing" else "sentence-level timing only"
+            val warnSuffix = if (warnings.isNotEmpty()) " ${warnings.joinToString(" ")}" else ""
             db.learningMaterialDao().update(
                 existing.copy(
                     extractedText = cues.joinToString(" ") { it.text },
                     processingStatus = "READY",
-                    statusNote = "${cues.size} synchronized subtitle cues imported."
+                    statusNote = "Transcribed ${cues.size} cues via $engineUsed ($modeLabel).$warnSuffix"
                 )
             )
         }
-        return cues.size
+        return AttachTranscriptResult.Success(
+            cueCount = cues.size,
+            wordTimedCueCount = wordTimedCount,
+            format = if (wordTimedCount > 0) SubtitleFormat.VTT else SubtitleFormat.SRT,
+            warnings = warnings
+        )
+    }
+
+    private suspend fun persistParsedCues(materialId: Long, cues: List<ParsedCue>) {
+        val pairs = cues.map { cue ->
+            val entity = SubtitleCueEntity(
+                materialId = materialId,
+                orderIndex = cue.orderIndex,
+                startMs = cue.startMs,
+                endMs = cue.endMs,
+                text = cue.text,
+                timingSource = cue.timingSource.name
+            )
+            val wordEntities = cue.words.map { w ->
+                SubtitleWordEntity(
+                    cueId = 0L,
+                    orderIndex = w.orderIndex,
+                    word = w.word,
+                    startMs = w.startMs,
+                    endMs = w.endMs
+                )
+            }
+            entity to wordEntities
+        }
+        db.learningMaterialDao().replaceSubtitlesWithWords(materialId, pairs)
     }
 
     suspend fun updateMaterial(material: LearningMaterialEntity) {

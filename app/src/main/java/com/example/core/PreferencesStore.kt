@@ -33,7 +33,10 @@ data class UserSettings(
     val quietHoursStartHour: Int = 22,
     val quietHoursEndHour: Int = 7,
     val lastNotifiedWordId: Long = -1L,
-    val lastReviewCompletedDate: String = ""
+    val lastReviewCompletedDate: String = "",
+    val transcriptionBackendUrl: String = "",
+    val transcriptionEngine: String = TranscriptionEngine.WHISPERX.id,
+    val transcriptionBearerToken: String = ""
 )
 
 class PreferencesStore(private val context: Context) {
@@ -50,6 +53,9 @@ class PreferencesStore(private val context: Context) {
         val QUIET_END = intPreferencesKey("quiet_hours_end")
         val LAST_NOTIFIED_WORD = longPreferencesKey("last_notified_word_id")
         val LAST_REVIEW_DATE = stringPreferencesKey("last_review_date")
+        val TRANSCRIPTION_BACKEND_URL = stringPreferencesKey("transcription_backend_url")
+        val TRANSCRIPTION_ENGINE = stringPreferencesKey("transcription_engine")
+        val TRANSCRIPTION_TOKEN = stringPreferencesKey("transcription_bearer_token")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -66,7 +72,10 @@ class PreferencesStore(private val context: Context) {
             quietHoursStartHour = prefs[Keys.QUIET_START] ?: 22,
             quietHoursEndHour = prefs[Keys.QUIET_END] ?: 7,
             lastNotifiedWordId = prefs[Keys.LAST_NOTIFIED_WORD] ?: -1L,
-            lastReviewCompletedDate = prefs[Keys.LAST_REVIEW_DATE] ?: ""
+            lastReviewCompletedDate = prefs[Keys.LAST_REVIEW_DATE] ?: "",
+            transcriptionBackendUrl = prefs[Keys.TRANSCRIPTION_BACKEND_URL] ?: "",
+            transcriptionEngine = prefs[Keys.TRANSCRIPTION_ENGINE] ?: TranscriptionEngine.WHISPERX.id,
+            transcriptionBearerToken = prefs[Keys.TRANSCRIPTION_TOKEN] ?: ""
         )
     }
 
@@ -106,5 +115,13 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setLastNotifiedWordId(id: Long) {
         context.dataStore.edit { it[Keys.LAST_NOTIFIED_WORD] = id }
+    }
+
+    suspend fun setTranscriptionConfig(url: String, engineId: String, bearerToken: String) {
+        context.dataStore.edit {
+            it[Keys.TRANSCRIPTION_BACKEND_URL] = url.trim()
+            it[Keys.TRANSCRIPTION_ENGINE] = engineId
+            it[Keys.TRANSCRIPTION_TOKEN] = bearerToken.trim()
+        }
     }
 }

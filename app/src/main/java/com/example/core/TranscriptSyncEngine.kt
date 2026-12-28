@@ -1,0 +1,74 @@
+package com.example.core
+
+import com.example.data.local.SubtitleCueWithWords
+import kotlin.math.abs
+
+/**
+ * Pure synchronization engine separating true word-level timing from sentence-level timing.
+ *
+ * CRITICAL HONESTY RULE:
+ * - When a cue has genuine per-word timestamps (`words` is non-empty and timingSource == WORD),
+ *   returns the real active word index for highlighting.
+ * - When only cue/sentence timestamps exist (SRT, plain VTT, unaligned Whisper segments),
+ *   returns -1 so the UI highlights the sentence ONLY and never pretends word alignment exists.
+ * - When a cue is UNTIMED (plain text), neither sentence nor word sync triggers.
+ */
+object TranscriptSyncEngine {
+
+    fun findActiveCueIndex(cues: List<SubtitleCueWithWords>, positionMs: Long): Int {
+        if (cues.isEmpty() || positionMs < 0L) return -1
+        val timed = cues.withIndex().filter {
+            it.value.cue.timingSource != TimingSource.UNTIMED.name && it.value.cue.startMs >= 0L
+        }
+        if (timed.isEmpty()) return -1
+
+        timed.firstOrNull { positionMs in it.value.cue.startMs..it.value.cue.endMs }
+            ?.let { return it.index }
+
+        return timed.lastOrNull { it.value.cue.startMs <= positionMs }?.index ?: -1
+    }
+
+    /**
+     * Returns the index into `SubtitleParser.tokenizeWords(cue.text)` only when genuine
+     * word-level timings exist in `cue.words`. Otherwise returns -1.
+     */
+    fun findActiveWordIndex(cueWithWords: SubtitleCueWithWords?, positionMs: Long): Int {
+        if (cueWithWords == null || positionMs < 0L) return -1
+        if (cueWithWords.cue.timingSource != TimingSource.WORD.name) return -1
+        val words = cueWithWords.sortedWords
+        if (words.isEmpty()) return -1
+
+        val matched = words.firstOrNull { positionMs in it.startMs..it.endMs }
+            ?: words.lastOrNull { it.startMs <= positionMs && (positionMs - it.endMs) <= 250L }
+            ?: return -1
+
+        val tokens = SubtitleParser.tokenizeWords(cueWithWords.cue.text)
+        if (tokens.isEmpty()) return -1
+
+        // Prefer exact orderIndex when token count aligns; otherwise match cleaned text near orderIndex.
+        val directToken = tokens.getOrNull(matched.orderIndex)
+        if (directToken != null &&
+            SubtitleParser.normalizeTerm(SubtitleParser.cleanWord(directToken)) ==
+            SubtitleParser.normalizeTerm(SubtitleParser.cleanWord(matched.word))
+        ) {
+            return matched.orderIndex
+        }
+
+        val targetNorm = SubtitleParser.normalizeTerm(SubtitleParser.cleanWord(matched.word))
+        if (targetNorm.isEmpty()) return -1
+
+        val candidates = tokens.withIndex().filter {
+            SubtitleParser.normalizeTerm(SubtitleParser.cleanWord(it.value)) == targetNorm
+        }
+        return candidates.minByOrNull { abs(it.index - matched.orderIndex) }?.index ?: -1
+    }
+
+    fun summarizeTimingMode(cues: List<SubtitleCueWithWords>): TimingSource {
+        if (cues.isEmpty()) return TimingSource.UNTIMED
+        return when {
+            cues.any { it.cue.timingSource == TimingSource.WORD.name && it.words.isNotEmpty() } -> TimingSource.WORD
+            cues.any { it.cue.timingSource != TimingSource.UNTIMED.name && it.cue.startMs >= 0L } -> TimingSource.SENTENCE
+            else -> TimingSource.UNTIMED
+        }
+    }
+}

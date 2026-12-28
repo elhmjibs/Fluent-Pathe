@@ -28,6 +28,13 @@ import com.example.data.local.ReviewSessionEntity
 import com.example.data.local.SubtitleCueEntity
 import com.example.data.local.VocabEntity
 import com.example.data.local.VocabWithDetails
+import com.example.core.BackendHealthResult
+import com.example.core.SubtitleFormat
+import com.example.core.TranscriptionEngine
+import com.example.core.TranscriptionErrorType
+import com.example.core.TranscriptionResult
+import com.example.data.local.SubtitleCueWithWords
+import com.example.data.repository.AttachTranscriptResult
 import com.example.data.repository.SaveVocabResult
 import com.example.data.repository.VocabDraft
 import kotlinx.coroutines.Dispatchers
@@ -110,11 +117,26 @@ sealed interface AiHelperState {
 
 data class UiFeedbackEvent(val message: String)
 
+sealed interface TranscriptStatusState {
+    data object Idle : TranscriptStatusState
+    data class Loading(val message: String) : TranscriptStatusState
+    data class Info(val message: String, val warnings: List<String> = emptyList()) : TranscriptStatusState
+    data class Error(val message: String, val showSettingsAction: Boolean = false) : TranscriptStatusState
+}
+
+sealed interface BackendTestState {
+    data object Idle : BackendTestState
+    data object Checking : BackendTestState
+    data class Online(val engine: String, val wordAlignmentAvailable: Boolean) : BackendTestState
+    data class Error(val message: String) : BackendTestState
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FluentPathApp
     private val repository = app.container.repository
     private val prefsStore = app.container.preferencesStore
     private val aiService = app.container.aiService
+    private val transcriptionRepository = app.container.transcriptionRepository
     val ttsController = app.container.ttsController
     val audioPlayer = app.container.audioPlayer
 
@@ -169,6 +191,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingNavRoute = MutableStateFlow<String?>(null)
     val pendingNavRoute: StateFlow<String?> = _pendingNavRoute.asStateFlow()
 
+    private val _transcriptStatus = MutableStateFlow<TranscriptStatusState>(TranscriptStatusState.Idle)
+    val transcriptStatus: StateFlow<TranscriptStatusState> = _transcriptStatus.asStateFlow()
+
+    private val _backendTestState = MutableStateFlow<BackendTestState>(BackendTestState.Idle)
+    val backendTestState: StateFlow<BackendTestState> = _backendTestState.asStateFlow()
+
     init {
         viewModelScope.launch {
             repository.ensureSeededIfFirstLaunch()
@@ -195,8 +223,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun observeMaterial(id: Long): Flow<LearningMaterialEntity?> = repository.observeMaterial(id)
     fun observeSubtitles(id: Long): Flow<List<SubtitleCueEntity>> = repository.observeSubtitles(id)
+    fun observeSubtitlesWithWords(id: Long): Flow<List<SubtitleCueWithWords>> = repository.observeSubtitlesWithWords(id)
     fun observeVocabDetail(id: Long): Flow<VocabWithDetails?> = repository.observeVocabDetail(id)
     fun observeVocabHistory(id: Long): Flow<List<ReviewEventEntity>> = repository.observeVocabHistory(id)
+
+    fun clearTranscriptStatus() {
+        _transcriptStatus.value = TranscriptStatusState.Idle
+    }
 
     fun handleSharedText(sharedText: String) {
         val url = SubtitleParser.extractFirstUrl(sharedText) ?: sharedText.trim()
@@ -206,11 +239,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val id = repository.addLearningMaterial(
                     title = "YouTube Video ($videoId)",
                     contentType = "YOUTUBE",
-                    sourceRef = url,
+                    sourceRef = SubtitleParser.normalizeYouTubeWatchUrl(videoId),
                     extractedText = "",
                     category = "Video",
                     youtubeVideoId = videoId,
-                    statusNote = "Video added from Share menu. Automatic YouTube captions cannot be extracted directly; import an SRT/VTT file or paste the transcript below."
+                    statusNote = "Video added from Share menu. Import an SRT/VTT file, paste a transcript, or configure a WhisperX backend in Settings."
                 )
                 emitMessage("YouTube video added to your library.")
                 _pendingNavRoute.value = "video_player/$id"
@@ -232,23 +265,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addYouTubeMaterial(url: String, customTitle: String, rawSubtitles: String, collectionId: Long?) {
         val videoId = SubtitleParser.extractYouTubeVideoId(url)
         if (videoId == null) {
-            emitMessage("Please enter a valid YouTube URL (youtube.com or youtu.be).")
+            emitMessage("Please enter a valid YouTube URL (youtube.com, youtu.be, shorts, embed, or live).")
             return
         }
         viewModelScope.launch {
             val id = repository.addLearningMaterial(
                 title = customTitle.trim().ifBlank { "YouTube Video ($videoId)" },
                 contentType = "YOUTUBE",
-                sourceRef = url.trim(),
+                sourceRef = SubtitleParser.normalizeYouTubeWatchUrl(videoId),
                 extractedText = rawSubtitles.trim(),
                 category = "Video",
                 collectionId = collectionId,
-                youtubeVideoId = videoId,
-                statusNote = if (rawSubtitles.isBlank()) {
-                    "Automatic YouTube captions are unavailable without an external caption file. Import SRT/VTT or paste transcript text."
-                } else {
-                    "Transcript attached and ready for word-by-word practice."
-                }
+                youtubeVideoId = videoId
             )
             emitMessage("Video added to library.")
             _pendingNavRoute.value = "video_player/$id"
@@ -313,25 +341,159 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importSubtitlesForMaterial(context: Context, materialId: Long, uri: Uri) {
+        _transcriptStatus.value = TranscriptStatusState.Loading("Reading and validating subtitle file...")
         viewModelScope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                runCatching { FileImportHelper.readUtf8Text(context, uri) }
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = FileImportHelper.queryDisplayName(context, uri)
+                    val text = FileImportHelper.readUtf8Text(context, uri)
+                    fileName to text
+                }
             }
-            raw.onSuccess { text ->
-                val count = repository.attachSubtitlesToMaterial(materialId, text)
-                if (count > 0) emitMessage("Imported $count synchronized lines.")
-                else emitMessage("No valid subtitle or text lines found in that file.")
-            }.onFailure {
-                emitMessage("Could not read subtitle file.")
+            readResult.onSuccess { (fileName, text) ->
+                when (val res = repository.attachSubtitlesToMaterial(materialId, text, filenameHint = fileName)) {
+                    is AttachTranscriptResult.Success -> {
+                        val msg = when {
+                            res.format == SubtitleFormat.UNTIMED_TEXT ->
+                                "Attached ${res.cueCount} untimed sentence(s) — no timestamps available."
+                            res.wordTimedCueCount > 0 ->
+                                "Imported ${res.cueCount} cues (${res.format.label}) with word-level timing."
+                            else ->
+                                "Imported ${res.cueCount} cues (${res.format.label}) with sentence-level timing."
+                        }
+                        _transcriptStatus.value = TranscriptStatusState.Info(msg, res.warnings)
+                        emitMessage(msg)
+                    }
+                    is AttachTranscriptResult.Failure -> {
+                        _transcriptStatus.value = TranscriptStatusState.Error(res.message)
+                        emitMessage(res.message)
+                    }
+                }
+            }.onFailure { err ->
+                val msg = "Could not read subtitle file: ${err.localizedMessage ?: "unsupported or unreadable file."}"
+                _transcriptStatus.value = TranscriptStatusState.Error(msg)
+                emitMessage(msg)
             }
         }
     }
 
     fun attachManualTranscript(materialId: Long, text: String) {
+        _transcriptStatus.value = TranscriptStatusState.Loading("Validating transcript...")
         viewModelScope.launch {
-            val count = repository.attachSubtitlesToMaterial(materialId, text)
-            if (count > 0) emitMessage("Attached $count synchronized lines.")
-            else emitMessage("Please enter at least one line of text.")
+            when (val res = repository.attachSubtitlesToMaterial(materialId, text)) {
+                is AttachTranscriptResult.Success -> {
+                    val msg = when {
+                        res.format == SubtitleFormat.UNTIMED_TEXT ->
+                            "Attached ${res.cueCount} untimed sentence(s). Auto-sync disabled (no timestamps)."
+                        res.wordTimedCueCount > 0 ->
+                            "Attached ${res.cueCount} cues with real word-level timing."
+                        else ->
+                            "Attached ${res.cueCount} cues with sentence-level timing."
+                    }
+                    _transcriptStatus.value = TranscriptStatusState.Info(msg, res.warnings)
+                    emitMessage(msg)
+                }
+                is AttachTranscriptResult.Failure -> {
+                    _transcriptStatus.value = TranscriptStatusState.Error(res.message)
+                    emitMessage(res.message)
+                }
+            }
+        }
+    }
+
+    fun requestBackendTranscript(material: LearningMaterialEntity) {
+        val currentSettings = settings.value
+        val engine = TranscriptionEngine.entries.firstOrNull { it.id == currentSettings.transcriptionEngine }
+            ?: TranscriptionEngine.WHISPERX
+        if (currentSettings.transcriptionBackendUrl.isBlank()) {
+            _transcriptStatus.value = TranscriptStatusState.Error(
+                message = "No transcription backend is configured. Add your self-hosted Whisper / faster-whisper / WhisperX HTTPS URL in Settings, or import an SRT/VTT file directly.",
+                showSettingsAction = true
+            )
+            return
+        }
+        _transcriptStatus.value = TranscriptStatusState.Loading("Contacting ${engine.label} backend...")
+        viewModelScope.launch {
+            val result = if (material.contentType.equals("AUDIO", ignoreCase = true) && material.sourceRef.isNotBlank()) {
+                transcriptionRepository.transcribeLocalAudio(
+                    baseUrl = currentSettings.transcriptionBackendUrl,
+                    audioUri = Uri.parse(material.sourceRef),
+                    engine = engine,
+                    bearerToken = currentSettings.transcriptionBearerToken
+                )
+            } else {
+                val sourceUrl = material.youtubeVideoId?.let { SubtitleParser.normalizeYouTubeWatchUrl(it) }
+                    ?: material.sourceRef
+                if (sourceUrl.isBlank()) {
+                    TranscriptionResult.Error(
+                        TranscriptionErrorType.CAPTIONS_UNAVAILABLE,
+                        "This material has no valid media URL or local audio file to transcribe."
+                    )
+                } else {
+                    transcriptionRepository.requestAuthorizedTranscript(
+                        baseUrl = currentSettings.transcriptionBackendUrl,
+                        sourceUrl = sourceUrl,
+                        engine = engine,
+                        bearerToken = currentSettings.transcriptionBearerToken
+                    )
+                }
+            }
+
+            when (result) {
+                is TranscriptionResult.Success -> {
+                    when (val saved = repository.replaceTranscriptFromBackend(
+                        materialId = material.id,
+                        cues = result.cues,
+                        engineUsed = result.engineUsed,
+                        warnings = result.warnings
+                    )) {
+                        is AttachTranscriptResult.Success -> {
+                            val timingLabel = if (result.hasWordTimings) "word-level sync ready" else "sentence-level timing only"
+                            val msg = "Transcribed ${saved.cueCount} cues via ${result.engineUsed} ($timingLabel)."
+                            _transcriptStatus.value = TranscriptStatusState.Info(msg, result.warnings)
+                            emitMessage(msg)
+                        }
+                        is AttachTranscriptResult.Failure -> {
+                            _transcriptStatus.value = TranscriptStatusState.Error(saved.message)
+                        }
+                    }
+                }
+                is TranscriptionResult.Error -> {
+                    _transcriptStatus.value = TranscriptStatusState.Error(
+                        message = result.message,
+                        showSettingsAction = result.type in setOf(
+                            TranscriptionErrorType.NOT_CONFIGURED,
+                            TranscriptionErrorType.INVALID_BACKEND_URL,
+                            TranscriptionErrorType.BACKEND_UNAVAILABLE
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveTranscriptionConfig(url: String, engineId: String, bearerToken: String) {
+        viewModelScope.launch {
+            prefsStore.setTranscriptionConfig(url, engineId, bearerToken)
+            _backendTestState.value = BackendTestState.Idle
+            emitMessage(
+                if (url.isBlank()) "Transcription backend cleared."
+                else "Transcription backend settings saved."
+            )
+        }
+    }
+
+    fun testTranscriptionBackend(url: String, bearerToken: String) {
+        _backendTestState.value = BackendTestState.Checking
+        viewModelScope.launch {
+            when (val res = transcriptionRepository.checkHealth(url, bearerToken)) {
+                is BackendHealthResult.Online -> {
+                    _backendTestState.value = BackendTestState.Online(res.engine, res.wordAlignmentAvailable)
+                }
+                is BackendHealthResult.Error -> {
+                    _backendTestState.value = BackendTestState.Error(res.message)
+                }
+            }
         }
     }
 
