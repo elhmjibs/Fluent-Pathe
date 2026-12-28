@@ -249,7 +249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             settings.collect { s ->
-                ttsController.updatePreferences(s.ttsSpeechRate, s.preferAmericanEnglish)
+                ttsController.updatePreferences(s)
             }
         }
         viewModelScope.launch {
@@ -1058,6 +1058,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTtsRate(rate: Float) {
         viewModelScope.launch { prefsStore.setTtsSpeechRate(rate) }
+    }
+
+    fun setTtsPitch(pitch: Float) {
+        viewModelScope.launch { prefsStore.setTtsPitch(pitch) }
+    }
+
+    fun setTtsVoiceName(name: String) {
+        viewModelScope.launch { prefsStore.setTtsVoiceName(name) }
+    }
+
+    fun setAiVoiceEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setAiVoiceEnabled(enabled) }
+    }
+
+    fun setAiVoiceName(name: String) {
+        viewModelScope.launch { prefsStore.setAiVoiceName(name) }
     }
 
     fun setPreferUsVoice(prefer: Boolean) {

@@ -6,8 +6,8 @@ import com.example.core.NotificationScheduler
 
 /**
  * Application class holding manual AppContainer.
- * NOTE: Firebase App Check is intentionally NOT initialized here; it runs inside
- * MainActivity.onCreate() with the launch Intent so debug tokens are preserved.
+ * No Firebase: AI features use the free Gemini REST API with the learner's
+ * own key from Settings, so no google-services.json is needed.
  */
 class FluentPathApp : Application() {
     lateinit var container: AppContainer

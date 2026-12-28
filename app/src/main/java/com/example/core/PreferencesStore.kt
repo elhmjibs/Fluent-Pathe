@@ -48,7 +48,12 @@ data class UserSettings(
     val notificationHour: Int = 9,
     val notificationMinute: Int = 0,
     val articleTopics: String = "Technology, Movies, Cooking, Daily life, Science, Travel",
-    val englishLevel: String = "Intermediate"
+    val englishLevel: String = "Intermediate",
+    // Voice quality (2026-12-28): pitch, chosen device voice, optional AI voice
+    val ttsPitch: Float = 1.0f,
+    val ttsVoiceName: String = "",
+    val aiVoiceEnabled: Boolean = false,
+    val aiVoiceName: String = "Kore"
 )
 
 fun defaultRecommendedThreads(): Int {
@@ -82,6 +87,10 @@ class PreferencesStore(private val context: Context) {
         val NOTIFICATION_MINUTE = intPreferencesKey("notification_minute")
         val ARTICLE_TOPICS = stringPreferencesKey("article_topics")
         val ENGLISH_LEVEL = stringPreferencesKey("english_level")
+        val TTS_PITCH = floatPreferencesKey("tts_pitch")
+        val TTS_VOICE_NAME = stringPreferencesKey("tts_voice_name")
+        val AI_VOICE_ENABLED = booleanPreferencesKey("ai_voice_enabled")
+        val AI_VOICE_NAME = stringPreferencesKey("ai_voice_name")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -117,7 +126,11 @@ class PreferencesStore(private val context: Context) {
             notificationMinute = (prefs[Keys.NOTIFICATION_MINUTE] ?: 0).coerceIn(0, 59),
             articleTopics = prefs[Keys.ARTICLE_TOPICS]?.takeIf { it.isNotBlank() }
                 ?: "Technology, Movies, Cooking, Daily life, Science, Travel",
-            englishLevel = prefs[Keys.ENGLISH_LEVEL]?.takeIf { it.isNotBlank() } ?: "Intermediate"
+            englishLevel = prefs[Keys.ENGLISH_LEVEL]?.takeIf { it.isNotBlank() } ?: "Intermediate",
+            ttsPitch = (prefs[Keys.TTS_PITCH] ?: 1.0f).coerceIn(0.7f, 1.4f),
+            ttsVoiceName = prefs[Keys.TTS_VOICE_NAME] ?: "",
+            aiVoiceEnabled = prefs[Keys.AI_VOICE_ENABLED] ?: false,
+            aiVoiceName = prefs[Keys.AI_VOICE_NAME]?.takeIf { it.isNotBlank() } ?: "Kore"
         )
     }
 
@@ -205,6 +218,22 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setArticleTopics(topics: String) {
         context.dataStore.edit { it[Keys.ARTICLE_TOPICS] = topics.trim() }
+    }
+
+    suspend fun setTtsPitch(pitch: Float) {
+        context.dataStore.edit { it[Keys.TTS_PITCH] = pitch.coerceIn(0.7f, 1.4f) }
+    }
+
+    suspend fun setTtsVoiceName(name: String) {
+        context.dataStore.edit { it[Keys.TTS_VOICE_NAME] = name }
+    }
+
+    suspend fun setAiVoiceEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_VOICE_ENABLED] = enabled }
+    }
+
+    suspend fun setAiVoiceName(name: String) {
+        context.dataStore.edit { it[Keys.AI_VOICE_NAME] = name.ifBlank { "Kore" } }
     }
 
     suspend fun setEnglishLevel(level: String) {

@@ -102,6 +102,10 @@ fun SettingsScreen(
     onNotificationTimeChange: (Int, Int) -> Unit = { _, _ -> },
     onArticleTopicsChange: (String) -> Unit = {},
     onEnglishLevelChange: (String) -> Unit = {},
+    onTtsPitchChange: (Float) -> Unit = {},
+    onTtsVoiceChange: (String) -> Unit = {},
+    onAiVoiceEnabledChange: (Boolean) -> Unit = {},
+    onAiVoiceNameChange: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -460,15 +464,73 @@ fun SettingsScreen(
                         Text("Prefer American English (en-US)", style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = settings.preferAmericanEnglish, onCheckedChange = onPreferUsChange)
                     }
-                    Text("Default speed: %.2fx".format(settings.ttsSpeechRate), style = MaterialTheme.typography.bodySmall)
+                    Text("Speed: %.2fx".format(settings.ttsSpeechRate), style = MaterialTheme.typography.bodySmall)
                     Slider(
                         value = settings.ttsSpeechRate,
                         onValueChange = onTtsRateChange,
                         valueRange = 0.6f..1.5f
                     )
-                    OutlinedButton(onClick = onTestVoice) {
-                        Text("Test American English Voice")
+                    Text("Pitch: %.2f".format(settings.ttsPitch), style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = settings.ttsPitch,
+                        onValueChange = onTtsPitchChange,
+                        valueRange = 0.7f..1.4f
+                    )
+                    if (ttsState.availableVoices.isNotEmpty()) {
+                        Text(
+                            "Device voice (best first). Tap to choose; Auto picks the most natural installed voice.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = settings.ttsVoiceName.isBlank(),
+                                onClick = { onTtsVoiceChange("") },
+                                label = { Text("Auto (best)") }
+                            )
+                            ttsState.availableVoices.take(6).forEach { voiceName ->
+                                FilterChip(
+                                    selected = settings.ttsVoiceName == voiceName,
+                                    onClick = { onTtsVoiceChange(voiceName) },
+                                    label = { Text(voiceName.substringAfterLast('-').ifBlank { voiceName }) }
+                                )
+                            }
+                        }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Natural AI voice (Gemini)", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Much more human. Uses your free Gemini key above; each sentence is cached after first play. Falls back to the device voice offline or over quota.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(checked = settings.aiVoiceEnabled, onCheckedChange = onAiVoiceEnabledChange)
+                    }
+                    if (settings.aiVoiceEnabled) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.example.core.GeminiClient.AI_VOICES.forEach { voiceName ->
+                                FilterChip(
+                                    selected = settings.aiVoiceName == voiceName,
+                                    onClick = { onAiVoiceNameChange(voiceName) },
+                                    label = { Text(voiceName) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = onTestVoice) {
+                        Text("Test Voice")
+                    }
+                    Text(
+                        "Still robotic? Install better voice data: Android Settings → Accessibility → Text-to-speech output → Google Speech Services → Install voice data → English (US). Or turn on the AI voice above.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -583,7 +645,7 @@ fun SettingsScreen(
                         Text("Offline-First & Privacy", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        "Personal audio and video files never leave your device for transcription. Once a Whisper model is downloaded from the official Hugging Face repository and SHA-256 verified, speech recognition works 100% offline.\n\nVocabulary, materials, subtitles, FSRS reviews, analytics, TTS, and reminders all work locally without login. Optional Gemini vocabulary helper features use Firebase AI Logic with App Check attestation.",
+                        "Personal audio and video files never leave your device for transcription. Once a Whisper model is downloaded from the official Hugging Face repository and SHA-256 verified, speech recognition works 100% offline.\n\nVocabulary, materials, subtitles, FSRS reviews, analytics, TTS, and reminders all work locally without login. Optional Gemini features (word fetch, daily articles, speaking chat, AI voice) use the free Gemini API with your own key from Settings. No Firebase, no account.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

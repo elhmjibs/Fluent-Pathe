@@ -1,6 +1,6 @@
 # FluentPath — Personal English Learning System
 
-FluentPath is a native Android application built with Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow, DataStore, WorkManager, Android TextToSpeech, Media3 ExoPlayer, and optional Firebase AI Logic (Gemini).
+FluentPath is a native Android application built with Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow, DataStore, WorkManager, Android TextToSpeech, Media3 ExoPlayer, and optional Gemini AI via the free REST API (learner's own key).
 
 ## Vocabulary-First Rebuild (2026-12-28)
 FluentPath is now organized around one goal: **growing vocabulary**.
@@ -24,7 +24,7 @@ Removed in the rebuild: the old Home screen (replaced by Today) and the separate
 - **Intelligent Vocabulary Database:** Supports single words, phrasal verbs, idioms, and expressions with English definitions, Arabic word translations only, IPA pronunciation, 3 synonyms, 3 examples, duplicate detection that preserves review history, search, filters, sorting, and manual editing.
 - **FSRS Spaced Repetition Review:** Real FSRS-4.5 inspired scheduler with `Again`, `Hard`, `Good`, and `Easy` ratings, strict mastery criteria based on repeated recalls over time, and 6 exercise formats (Word to Meaning, Arabic to English, Fill in the Blank, Sentence Completion, Listening Recognition, Context Quiz).
 - **Progress & Smart Reminders:** Real Room-backed charts (7-day activity, mastery donut, vocabulary growth, accuracy trend), personalized recommendations, and offline WorkManager reminders respecting quiet hours without repeating the same word consecutively.
-- **Optional Gemini AI Assistance:** Powered by Firebase AI Logic with App Check attestation (no API key hardcoded in the APK) and local Room response caching.
+- **Optional Gemini AI Assistance:** Powered by the free Gemini REST API using the learner's own key pasted in Settings (never hardcoded), with local Room response caching. Word fetch, daily articles, speaking chat, and the optional natural AI voice all use this path; everything else works offline. No Firebase / google-services.json needed.
 
 ## Database Migrations
 - Room database `fluentpath.db` (version 3) uses non-destructive migrations:

@@ -13,7 +13,14 @@ class AppContainer(context: Context) {
     val database: FluentPathDatabase = FluentPathDatabase.getInstance(appContext)
     val repository: FluentPathRepository = FluentPathRepository(database)
     val preferencesStore: PreferencesStore = PreferencesStore(appContext)
-    val aiService: AiVocabularyService = AiVocabularyService(database.aiCacheDao())
+    // Word AI fetch uses the free Gemini REST API with the learner's own key
+    // from Settings. (Firebase AI Logic was removed 2026-12-28: without
+    // google-services.json it crashed with "Default FirebaseApp is not initialized".)
+    val aiService: AiVocabularyService = AiVocabularyService(
+        aiCacheDao = database.aiCacheDao(),
+        geminiClient = GeminiClient(),
+        apiKeyProvider = { preferencesStore.getCurrent().geminiApiKey }
+    )
     val youTubeCaptionFetcher: YouTubeCaptionFetcher = YouTubeCaptionFetcher()
     val ttsController: TtsController = TtsController(appContext)
     val audioPlayer: AudioPlayerController = AudioPlayerController(appContext)
