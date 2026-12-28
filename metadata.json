@@ -1,0 +1,6 @@
+{
+  "name": "FluentPath",
+  "description": "Personal English learning system with content library, synchronized transcripts, FSRS spaced repetition, offline TTS reading, and optional AI vocabulary assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

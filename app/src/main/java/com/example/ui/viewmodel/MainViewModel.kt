@@ -1,0 +1,805 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.FluentPathApp
+import com.example.core.AiExtractedWord
+import com.example.core.AiResult
+import com.example.core.AiWordDetail
+import com.example.core.AudioPlaybackState
+import com.example.core.FileImportHelper
+import com.example.core.LearningAnalytics
+import com.example.core.LearningAnalyticsEngine
+import com.example.core.NotificationScheduler
+import com.example.core.OfflineLexicon
+import com.example.core.ReviewRating
+import com.example.core.SubtitleParser
+import com.example.core.ThemeMode
+import com.example.core.TtsState
+import com.example.core.UserSettings
+import com.example.data.local.CollectionEntity
+import com.example.data.local.LearningMaterialEntity
+import com.example.data.local.NotificationScheduleEntity
+import com.example.data.local.ReviewEventEntity
+import com.example.data.local.ReviewSessionEntity
+import com.example.data.local.SubtitleCueEntity
+import com.example.data.local.VocabEntity
+import com.example.data.local.VocabWithDetails
+import com.example.data.repository.SaveVocabResult
+import com.example.data.repository.VocabDraft
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class ReviewExerciseType(val title: String, val instruction: String) {
+    EN_TO_MEANING("Word to Meaning", "Recall the English definition and Arabic translation."),
+    AR_TO_EN("Arabic to English", "Recall the English word or phrase from its Arabic meaning."),
+    FILL_BLANK("Fill in the Blank", "Supply the missing vocabulary word inside this sentence."),
+    SENTENCE_COMPLETION("Sentence Completion", "Choose the best word to complete the sentence."),
+    LISTENING("Listening Recognition", "Listen to the spoken word and recall its meaning."),
+    CONTEXT_QUIZ("Context Question", "Pick the word that matches this definition in context.")
+}
+
+data class ReviewCard(
+    val vocabDetails: VocabWithDetails,
+    val exerciseType: ReviewExerciseType,
+    val promptText: String,
+    val choices: List<String> = emptyList(),
+    val correctChoiceIndex: Int = -1
+)
+
+data class ReviewSessionUiState(
+    val isActive: Boolean = false,
+    val sessionId: Long? = null,
+    val cards: List<ReviewCard> = emptyList(),
+    val currentIndex: Int = 0,
+    val isAnswerRevealed: Boolean = false,
+    val selectedChoiceIndex: Int = -1,
+    val typedGuess: String = "",
+    val cardShownAtMs: Long = 0L,
+    val totalAnswered: Int = 0,
+    val correctCount: Int = 0,
+    val responseTimesMs: List<Long> = emptyList(),
+    val isFinished: Boolean = false
+)
+
+sealed interface WordPopupAiState {
+    data object Idle : WordPopupAiState
+    data object Loading : WordPopupAiState
+    data class Loaded(val detail: AiWordDetail, val fromCache: Boolean) : WordPopupAiState
+    data class Error(val message: String) : WordPopupAiState
+}
+
+data class WordPopupState(
+    val term: String,
+    val contextSentence: String,
+    val sourceLabel: String,
+    val sourceMaterialId: Long? = null,
+    val existingVocab: VocabWithDetails? = null,
+    val arabicTranslation: String = "",
+    val englishDefinition: String = "",
+    val partOfSpeech: String = "word",
+    val ipa: String = "",
+    val difficultyLevel: String = "Intermediate",
+    val entryType: String = "Single Word",
+    val synonyms: List<String> = emptyList(),
+    val examples: List<String> = emptyList(),
+    val fromOfflineLexicon: Boolean = false,
+    val aiState: WordPopupAiState = WordPopupAiState.Idle
+)
+
+sealed interface AiHelperState {
+    data object Idle : AiHelperState
+    data object Loading : AiHelperState
+    data class TextSuccess(val title: String, val body: String, val fromCache: Boolean) : AiHelperState
+    data class ExtractedSuccess(val words: List<AiExtractedWord>, val fromCache: Boolean) : AiHelperState
+    data class Error(val message: String) : AiHelperState
+}
+
+data class UiFeedbackEvent(val message: String)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as FluentPathApp
+    private val repository = app.container.repository
+    private val prefsStore = app.container.preferencesStore
+    private val aiService = app.container.aiService
+    val ttsController = app.container.ttsController
+    val audioPlayer = app.container.audioPlayer
+
+    val settings: StateFlow<UserSettings> = prefsStore.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
+
+    val collections: StateFlow<List<CollectionEntity>> = repository.collections
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val materials: StateFlow<List<LearningMaterialEntity>> = repository.materials
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vocabulary: StateFlow<List<VocabWithDetails>> = repository.vocabulary
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val reviewSessions: StateFlow<List<ReviewSessionEntity>> = repository.reviewSessions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val reviewEvents: StateFlow<List<ReviewEventEntity>> = repository.reviewEvents
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notificationSchedules: StateFlow<List<NotificationScheduleEntity>> = repository.notificationSchedules
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val analytics: StateFlow<LearningAnalytics> = combine(
+        vocabulary,
+        reviewEvents,
+        reviewSessions
+    ) { vocabList, events, sessions ->
+        LearningAnalyticsEngine.compute(
+            vocab = vocabList.map { it.vocab },
+            events = events,
+            sessions = sessions
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LearningAnalytics())
+
+    val ttsState: StateFlow<TtsState> = ttsController.state
+    val audioState: StateFlow<AudioPlaybackState> = audioPlayer.state
+
+    private val _wordPopup = MutableStateFlow<WordPopupState?>(null)
+    val wordPopup: StateFlow<WordPopupState?> = _wordPopup.asStateFlow()
+
+    private val _reviewState = MutableStateFlow(ReviewSessionUiState())
+    val reviewState: StateFlow<ReviewSessionUiState> = _reviewState.asStateFlow()
+
+    private val _aiHelperState = MutableStateFlow<AiHelperState>(AiHelperState.Idle)
+    val aiHelperState: StateFlow<AiHelperState> = _aiHelperState.asStateFlow()
+
+    private val _events = MutableSharedFlow<UiFeedbackEvent>()
+    val events = _events.asSharedFlow()
+
+    private val _pendingNavRoute = MutableStateFlow<String?>(null)
+    val pendingNavRoute: StateFlow<String?> = _pendingNavRoute.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeededIfFirstLaunch()
+            NotificationScheduler.rescheduleAll(app)
+        }
+        viewModelScope.launch {
+            settings.collect { s ->
+                ttsController.updatePreferences(s.ttsSpeechRate, s.preferAmericanEnglish)
+            }
+        }
+    }
+
+    fun emitMessage(message: String) {
+        viewModelScope.launch { _events.emit(UiFeedbackEvent(message)) }
+    }
+
+    fun consumePendingNav() {
+        _pendingNavRoute.value = null
+    }
+
+    fun requestNavigate(route: String) {
+        _pendingNavRoute.value = route
+    }
+
+    fun observeMaterial(id: Long): Flow<LearningMaterialEntity?> = repository.observeMaterial(id)
+    fun observeSubtitles(id: Long): Flow<List<SubtitleCueEntity>> = repository.observeSubtitles(id)
+    fun observeVocabDetail(id: Long): Flow<VocabWithDetails?> = repository.observeVocabDetail(id)
+    fun observeVocabHistory(id: Long): Flow<List<ReviewEventEntity>> = repository.observeVocabHistory(id)
+
+    fun handleSharedText(sharedText: String) {
+        val url = SubtitleParser.extractFirstUrl(sharedText) ?: sharedText.trim()
+        val videoId = SubtitleParser.extractYouTubeVideoId(url)
+        viewModelScope.launch {
+            if (videoId != null) {
+                val id = repository.addLearningMaterial(
+                    title = "YouTube Video ($videoId)",
+                    contentType = "YOUTUBE",
+                    sourceRef = url,
+                    extractedText = "",
+                    category = "Video",
+                    youtubeVideoId = videoId,
+                    statusNote = "Video added from Share menu. Automatic YouTube captions cannot be extracted directly; import an SRT/VTT file or paste the transcript below."
+                )
+                emitMessage("YouTube video added to your library.")
+                _pendingNavRoute.value = "video_player/$id"
+            } else if (sharedText.length > 20) {
+                val id = repository.addLearningMaterial(
+                    title = sharedText.trim().take(36) + "...",
+                    contentType = "ARTICLE",
+                    sourceRef = "Shared text",
+                    extractedText = sharedText.trim(),
+                    category = "Reading"
+                )
+                emitMessage("Shared text saved to your library.")
+                _pendingNavRoute.value = "reader/$id"
+            }
+        }
+    }
+
+    // --- Library Actions ---
+    fun addYouTubeMaterial(url: String, customTitle: String, rawSubtitles: String, collectionId: Long?) {
+        val videoId = SubtitleParser.extractYouTubeVideoId(url)
+        if (videoId == null) {
+            emitMessage("Please enter a valid YouTube URL (youtube.com or youtu.be).")
+            return
+        }
+        viewModelScope.launch {
+            val id = repository.addLearningMaterial(
+                title = customTitle.trim().ifBlank { "YouTube Video ($videoId)" },
+                contentType = "YOUTUBE",
+                sourceRef = url.trim(),
+                extractedText = rawSubtitles.trim(),
+                category = "Video",
+                collectionId = collectionId,
+                youtubeVideoId = videoId,
+                statusNote = if (rawSubtitles.isBlank()) {
+                    "Automatic YouTube captions are unavailable without an external caption file. Import SRT/VTT or paste transcript text."
+                } else {
+                    "Transcript attached and ready for word-by-word practice."
+                }
+            )
+            emitMessage("Video added to library.")
+            _pendingNavRoute.value = "video_player/$id"
+        }
+    }
+
+    fun addTextMaterial(
+        title: String,
+        contentType: String,
+        text: String,
+        category: String,
+        collectionId: Long?
+    ) {
+        if (text.isBlank()) {
+            emitMessage("Please paste or enter some English text.")
+            return
+        }
+        viewModelScope.launch {
+            val id = repository.addLearningMaterial(
+                title = title,
+                contentType = contentType,
+                sourceRef = "Manual input",
+                extractedText = text,
+                category = category,
+                collectionId = collectionId
+            )
+            emitMessage("Saved to your library.")
+            _pendingNavRoute.value = "reader/$id"
+        }
+    }
+
+    fun importFileMaterial(context: Context, uri: Uri, collectionId: Long?) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                FileImportHelper.readDocument(context, uri)
+            }
+            result.onSuccess { imported ->
+                val id = repository.addLearningMaterial(
+                    title = imported.displayName,
+                    contentType = imported.contentType,
+                    sourceRef = uri.toString(),
+                    extractedText = imported.extractedText,
+                    category = if (imported.contentType == "AUDIO") "Listening" else "Imported",
+                    collectionId = collectionId,
+                    statusNote = imported.statusNote
+                )
+                emitMessage(
+                    if (imported.extractedText.isBlank() && imported.contentType == "PDF") {
+                        "PDF added (no readable text found — may be scanned)."
+                    } else {
+                        "Imported ${imported.displayName}."
+                    }
+                )
+                when (imported.contentType) {
+                    "SRT", "VTT", "AUDIO" -> _pendingNavRoute.value = "video_player/$id"
+                    else -> if (imported.extractedText.isNotBlank()) _pendingNavRoute.value = "reader/$id"
+                }
+            }.onFailure { err ->
+                emitMessage("Import failed: ${err.localizedMessage ?: "unable to read file."}")
+            }
+        }
+    }
+
+    fun importSubtitlesForMaterial(context: Context, materialId: Long, uri: Uri) {
+        viewModelScope.launch {
+            val raw = withContext(Dispatchers.IO) {
+                runCatching { FileImportHelper.readUtf8Text(context, uri) }
+            }
+            raw.onSuccess { text ->
+                val count = repository.attachSubtitlesToMaterial(materialId, text)
+                if (count > 0) emitMessage("Imported $count synchronized lines.")
+                else emitMessage("No valid subtitle or text lines found in that file.")
+            }.onFailure {
+                emitMessage("Could not read subtitle file.")
+            }
+        }
+    }
+
+    fun attachManualTranscript(materialId: Long, text: String) {
+        viewModelScope.launch {
+            val count = repository.attachSubtitlesToMaterial(materialId, text)
+            if (count > 0) emitMessage("Attached $count synchronized lines.")
+            else emitMessage("Please enter at least one line of text.")
+        }
+    }
+
+    fun updateMaterial(material: LearningMaterialEntity) {
+        viewModelScope.launch {
+            repository.updateMaterial(material)
+            emitMessage("Material updated.")
+        }
+    }
+
+    fun deleteMaterial(material: LearningMaterialEntity) {
+        viewModelScope.launch {
+            repository.deleteMaterial(material)
+            emitMessage("Removed from library. Vocabulary saved from it was preserved.")
+        }
+    }
+
+    fun createCollection(name: String, category: String = "General") {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.createCollection(name, category)
+            emitMessage("Collection \"$name\" ready.")
+        }
+    }
+
+    fun saveReadingProgress(materialId: Long, sentenceIndex: Int, totalSentences: Int, positionMs: Long = 0L) {
+        viewModelScope.launch {
+            repository.saveReadingProgress(materialId, sentenceIndex, totalSentences, positionMs)
+        }
+    }
+
+    suspend fun loadReadingProgress(materialId: Long) = repository.getReadingProgress(materialId)
+
+    // --- Word Popup & Vocabulary ---
+    fun openWordPopup(
+        rawWord: String,
+        contextSentence: String,
+        sourceLabel: String,
+        sourceMaterialId: Long? = null
+    ) {
+        val cleaned = SubtitleParser.cleanWord(rawWord)
+        if (cleaned.isBlank()) return
+        viewModelScope.launch {
+            val existingEntity = repository.findDuplicateVocab(cleaned)
+            val existingDetails = existingEntity?.let { entity ->
+                vocabulary.value.firstOrNull { it.vocab.id == entity.id }
+            }
+            val lex = OfflineLexicon.lookup(cleaned)
+
+            _wordPopup.value = WordPopupState(
+                term = existingDetails?.vocab?.term ?: lex?.term?.replaceFirstChar { it.uppercase() } ?: cleaned,
+                contextSentence = contextSentence,
+                sourceLabel = sourceLabel,
+                sourceMaterialId = sourceMaterialId,
+                existingVocab = existingDetails,
+                arabicTranslation = existingDetails?.vocab?.arabicTranslation ?: lex?.arabicTranslation.orEmpty(),
+                englishDefinition = existingDetails?.vocab?.englishDefinition ?: lex?.englishDefinition.orEmpty(),
+                partOfSpeech = existingDetails?.vocab?.partOfSpeech ?: lex?.partOfSpeech ?: "word",
+                ipa = existingDetails?.vocab?.ipaPronunciation ?: lex?.ipa.orEmpty(),
+                difficultyLevel = existingDetails?.vocab?.difficultyLevel ?: lex?.difficultyLevel ?: "Intermediate",
+                entryType = existingDetails?.vocab?.entryType ?: lex?.entryType ?: "Single Word",
+                synonyms = existingDetails?.synonyms?.map { it.synonym }?.ifEmpty { null } ?: lex?.synonyms.orEmpty(),
+                examples = existingDetails?.examples?.map { it.sentence }?.ifEmpty { null } ?: lex?.examples.orEmpty(),
+                fromOfflineLexicon = existingDetails == null && lex != null,
+                aiState = WordPopupAiState.Idle
+            )
+        }
+    }
+
+    fun dismissWordPopup() {
+        _wordPopup.value = null
+    }
+
+    fun enrichPopupWithAi(forceRefresh: Boolean = false) {
+        val current = _wordPopup.value ?: return
+        _wordPopup.value = current.copy(aiState = WordPopupAiState.Loading)
+        viewModelScope.launch {
+            when (val res = aiService.lookupWordDetails(current.term, current.contextSentence, forceRefresh)) {
+                is AiResult.Success -> {
+                    val d = res.data
+                    _wordPopup.value = _wordPopup.value?.copy(
+                        term = d.term.ifBlank { current.term },
+                        arabicTranslation = d.arabicTranslation,
+                        englishDefinition = d.englishDefinition,
+                        partOfSpeech = d.partOfSpeech,
+                        ipa = d.ipa,
+                        difficultyLevel = d.difficultyLevel,
+                        entryType = d.entryType,
+                        synonyms = d.synonyms,
+                        examples = d.examples,
+                        fromOfflineLexicon = false,
+                        aiState = WordPopupAiState.Loaded(d, res.fromCache)
+                    )
+                }
+                is AiResult.Error -> {
+                    _wordPopup.value = _wordPopup.value?.copy(aiState = WordPopupAiState.Error(res.message))
+                }
+            }
+        }
+    }
+
+    fun saveWordFromPopup(
+        arabic: String,
+        definition: String,
+        partOfSpeech: String,
+        ipa: String,
+        synonyms: List<String>,
+        examples: List<String>,
+        updateIfDuplicate: Boolean = false
+    ) {
+        val current = _wordPopup.value ?: return
+        viewModelScope.launch {
+            val draft = VocabDraft(
+                term = current.term,
+                arabicTranslation = arabic,
+                englishDefinition = definition,
+                partOfSpeech = partOfSpeech,
+                ipaPronunciation = ipa,
+                difficultyLevel = current.difficultyLevel,
+                entryType = current.entryType,
+                sourceLabel = current.sourceLabel,
+                sourceMaterialId = current.sourceMaterialId,
+                contextSentence = current.contextSentence,
+                synonyms = synonyms,
+                examples = examples
+            )
+            val existing = current.existingVocab?.vocab ?: repository.findDuplicateVocab(current.term)
+            if (existing != null) {
+                if (updateIfDuplicate) {
+                    repository.updateExistingVocab(existing, draft, preserveHistory = true, incrementEncounter = true)
+                    emitMessage("Updated \"${existing.term}\" (learning history preserved).")
+                } else {
+                    repository.incrementVocabEncounter(existing.id)
+                    emitMessage("\"${existing.term}\" is already saved — encounter count updated.")
+                }
+            } else {
+                repository.saveNewVocab(draft)
+                emitMessage("Saved \"${current.term}\" to vocabulary.")
+            }
+            _wordPopup.value = null
+        }
+    }
+
+    fun saveManualVocab(draft: VocabDraft, onResult: (SaveVocabResult) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.saveNewVocab(draft)
+            if (res is SaveVocabResult.Created) {
+                emitMessage("Added \"${draft.term}\".")
+            }
+            onResult(res)
+        }
+    }
+
+    fun updateVocab(existing: VocabEntity, draft: VocabDraft, preserveHistory: Boolean = true) {
+        viewModelScope.launch {
+            repository.updateExistingVocab(existing, draft, preserveHistory = preserveHistory)
+            emitMessage("Updated \"${draft.term}\".")
+        }
+    }
+
+    fun deleteVocab(id: Long) {
+        viewModelScope.launch {
+            repository.deleteVocab(id)
+            emitMessage("Vocabulary item deleted.")
+        }
+    }
+
+    fun saveExtractedWord(word: AiExtractedWord, sourceLabel: String, materialId: Long?) {
+        viewModelScope.launch {
+            val draft = VocabDraft(
+                term = word.term,
+                arabicTranslation = word.arabicTranslation,
+                englishDefinition = word.shortDefinition,
+                partOfSpeech = word.partOfSpeech,
+                difficultyLevel = word.difficultyLevel,
+                sourceLabel = sourceLabel,
+                sourceMaterialId = materialId
+            )
+            when (val res = repository.saveNewVocab(draft)) {
+                is SaveVocabResult.Created -> emitMessage("Saved \"${word.term}\".")
+                is SaveVocabResult.DuplicateFound -> {
+                    repository.incrementVocabEncounter(res.existing.id)
+                    emitMessage("\"${word.term}\" is already in your vocabulary.")
+                }
+            }
+        }
+    }
+
+    // --- AI Helper actions ---
+    fun clearAiHelper() {
+        _aiHelperState.value = AiHelperState.Idle
+    }
+
+    fun extractVocabWithAi(text: String) {
+        _aiHelperState.value = AiHelperState.Loading
+        viewModelScope.launch {
+            when (val res = aiService.extractUsefulVocabulary(text)) {
+                is AiResult.Success -> _aiHelperState.value = AiHelperState.ExtractedSuccess(res.data, res.fromCache)
+                is AiResult.Error -> _aiHelperState.value = AiHelperState.Error(res.message)
+            }
+        }
+    }
+
+    fun enrichVocabDetailWithAi(details: VocabWithDetails) {
+        _aiHelperState.value = AiHelperState.Loading
+        viewModelScope.launch {
+            when (val res = aiService.lookupWordDetails(details.vocab.term, details.vocab.contextSentence, forceRefresh = false)) {
+                is AiResult.Success -> {
+                    val d = res.data
+                    val draft = VocabDraft(
+                        term = details.vocab.term,
+                        arabicTranslation = d.arabicTranslation.ifBlank { details.vocab.arabicTranslation },
+                        englishDefinition = d.englishDefinition.ifBlank { details.vocab.englishDefinition },
+                        partOfSpeech = d.partOfSpeech,
+                        ipaPronunciation = d.ipa,
+                        difficultyLevel = d.difficultyLevel,
+                        entryType = d.entryType,
+                        contextSentence = details.vocab.contextSentence,
+                        synonyms = d.synonyms,
+                        examples = d.examples,
+                        notes = if (d.usageNote.isNotBlank()) d.usageNote else details.vocab.notes
+                    )
+                    repository.updateExistingVocab(details.vocab, draft, preserveHistory = true)
+                    _aiHelperState.value = AiHelperState.TextSuccess(
+                        title = if (res.fromCache) "Updated from local cache" else "Enriched with Gemini AI",
+                        body = d.usageNote.ifBlank { "Updated definition, Arabic translation, IPA, 3 synonyms, and 3 example sentences." },
+                        fromCache = res.fromCache
+                    )
+                }
+                is AiResult.Error -> _aiHelperState.value = AiHelperState.Error(res.message)
+            }
+        }
+    }
+
+    fun explainSimilarWords(term: String, synonyms: List<String>) {
+        val synText = if (synonyms.isNotEmpty()) synonyms.joinToString(", ") else "common synonyms"
+        val prompt = "Briefly compare the English word \"$term\" with its close alternatives ($synText). Explain nuance, tone, and give one short example for each in clear American English."
+        _aiHelperState.value = AiHelperState.Loading
+        viewModelScope.launch {
+            when (val res = aiService.explainTextHelper("compare:${SubtitleParser.normalizeTerm(term)}", prompt)) {
+                is AiResult.Success -> _aiHelperState.value = AiHelperState.TextSuccess(
+                    title = "Comparing \"$term\" & similar words",
+                    body = res.data,
+                    fromCache = res.fromCache
+                )
+                is AiResult.Error -> _aiHelperState.value = AiHelperState.Error(res.message)
+            }
+        }
+    }
+
+    fun explainIdiomOrUsage(term: String, context: String) {
+        val prompt = "Explain the nuance, literal vs. natural meaning, and typical everyday American English usage of \"$term\"${if (context.isNotBlank()) " in: \"$context\"" else ""}. Keep it concise and clear."
+        _aiHelperState.value = AiHelperState.Loading
+        viewModelScope.launch {
+            when (val res = aiService.explainTextHelper("idiom:${SubtitleParser.normalizeTerm(term)}", prompt)) {
+                is AiResult.Success -> _aiHelperState.value = AiHelperState.TextSuccess(
+                    title = "Usage & Idiom Guide",
+                    body = res.data,
+                    fromCache = res.fromCache
+                )
+                is AiResult.Error -> _aiHelperState.value = AiHelperState.Error(res.message)
+            }
+        }
+    }
+
+    // --- FSRS Offline Review Engine ---
+    fun startReviewSession(practiceAllIfNoneDue: Boolean = false) {
+        viewModelScope.launch {
+            val due = repository.getDueVocabulary()
+            val all = repository.getAllVocabularySnapshot()
+            val sourcePool = when {
+                due.isNotEmpty() -> due.take(20)
+                practiceAllIfNoneDue && all.isNotEmpty() -> all.shuffled().take(15)
+                else -> emptyList()
+            }
+            if (sourcePool.isEmpty()) {
+                emitMessage("No vocabulary words available to review yet.")
+                return@launch
+            }
+            val sessionId = repository.startReviewSession()
+            val cards = buildReviewCards(sourcePool, all)
+            _reviewState.value = ReviewSessionUiState(
+                isActive = true,
+                sessionId = sessionId,
+                cards = cards,
+                currentIndex = 0,
+                isAnswerRevealed = false,
+                cardShownAtMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private fun buildReviewCards(targets: List<VocabWithDetails>, allPool: List<VocabWithDetails>): List<ReviewCard> {
+        val types = ReviewExerciseType.entries
+        return targets.mapIndexed { idx, item ->
+            val preferredType = types[idx % types.size]
+            val actualType = when {
+                preferredType == ReviewExerciseType.AR_TO_EN && item.vocab.arabicTranslation.isBlank() ->
+                    ReviewExerciseType.EN_TO_MEANING
+                (preferredType == ReviewExerciseType.FILL_BLANK || preferredType == ReviewExerciseType.SENTENCE_COMPLETION) &&
+                    item.examples.isEmpty() && item.vocab.contextSentence.isBlank() ->
+                    ReviewExerciseType.EN_TO_MEANING
+                (preferredType == ReviewExerciseType.CONTEXT_QUIZ || preferredType == ReviewExerciseType.SENTENCE_COMPLETION) &&
+                    allPool.size < 3 ->
+                    ReviewExerciseType.EN_TO_MEANING
+                else -> preferredType
+            }
+
+            val sentenceSource = item.examples.firstOrNull()?.sentence
+                ?: item.vocab.contextSentence
+            val blanked = if (sentenceSource.isNotBlank()) {
+                sentenceSource.replace(Regex("\\b${Regex.escape(item.vocab.term)}\\b", RegexOption.IGNORE_CASE), "________")
+            } else ""
+
+            val distractors = allPool
+                .filter { it.vocab.id != item.vocab.id }
+                .shuffled()
+                .take(3)
+                .map { it.vocab.term }
+
+            when (actualType) {
+                ReviewExerciseType.EN_TO_MEANING -> ReviewCard(item, actualType, item.vocab.term)
+                ReviewExerciseType.AR_TO_EN -> ReviewCard(item, actualType, item.vocab.arabicTranslation)
+                ReviewExerciseType.FILL_BLANK -> ReviewCard(item, actualType, blanked.ifBlank { item.vocab.englishDefinition })
+                ReviewExerciseType.SENTENCE_COMPLETION -> {
+                    val options = (distractors + item.vocab.term).shuffled()
+                    ReviewCard(item, actualType, blanked, options, options.indexOf(item.vocab.term))
+                }
+                ReviewExerciseType.LISTENING -> ReviewCard(item, actualType, "Listen carefully and recall the word and meaning.")
+                ReviewExerciseType.CONTEXT_QUIZ -> {
+                    val options = (distractors + item.vocab.term).shuffled()
+                    val prompt = item.vocab.englishDefinition.ifBlank { blanked }
+                    ReviewCard(item, actualType, prompt, options, options.indexOf(item.vocab.term))
+                }
+            }
+        }
+    }
+
+    fun selectReviewChoice(index: Int) {
+        _reviewState.value = _reviewState.value.copy(selectedChoiceIndex = index, isAnswerRevealed = true)
+    }
+
+    fun updateReviewGuess(guess: String) {
+        _reviewState.value = _reviewState.value.copy(typedGuess = guess)
+    }
+
+    fun revealReviewAnswer() {
+        _reviewState.value = _reviewState.value.copy(isAnswerRevealed = true)
+    }
+
+    fun submitReviewRating(rating: ReviewRating) {
+        val state = _reviewState.value
+        val card = state.cards.getOrNull(state.currentIndex) ?: return
+        val responseMs = (System.currentTimeMillis() - state.cardShownAtMs).coerceAtLeast(300L)
+
+        viewModelScope.launch {
+            repository.recordReview(
+                vocab = card.vocabDetails.vocab,
+                sessionId = state.sessionId,
+                rating = rating,
+                exerciseType = card.exerciseType.name,
+                responseTimeMs = responseMs
+            )
+
+            val newTotal = state.totalAnswered + 1
+            val newCorrect = state.correctCount + if (rating != ReviewRating.AGAIN) 1 else 0
+            val times = state.responseTimesMs + responseMs
+            val nextIdx = state.currentIndex + 1
+
+            if (nextIdx >= state.cards.size) {
+                state.sessionId?.let { sid ->
+                    repository.completeReviewSession(sid, newTotal, newCorrect, times.average().toLong())
+                }
+                _reviewState.value = state.copy(
+                    totalAnswered = newTotal,
+                    correctCount = newCorrect,
+                    responseTimesMs = times,
+                    isFinished = true,
+                    isAnswerRevealed = false
+                )
+            } else {
+                _reviewState.value = state.copy(
+                    currentIndex = nextIdx,
+                    isAnswerRevealed = false,
+                    selectedChoiceIndex = -1,
+                    typedGuess = "",
+                    cardShownAtMs = System.currentTimeMillis(),
+                    totalAnswered = newTotal,
+                    correctCount = newCorrect,
+                    responseTimesMs = times
+                )
+            }
+        }
+    }
+
+    fun exitReviewSession() {
+        _reviewState.value = ReviewSessionUiState()
+    }
+
+    // --- Settings & Notifications ---
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { prefsStore.setThemeMode(mode) }
+    }
+
+    fun setDailyGoal(goal: Int) {
+        viewModelScope.launch { prefsStore.setDailyReviewGoal(goal) }
+    }
+
+    fun setReadingFontSize(sizeSp: Float) {
+        viewModelScope.launch { prefsStore.setReadingFontSize(sizeSp) }
+    }
+
+    fun setTtsRate(rate: Float) {
+        viewModelScope.launch { prefsStore.setTtsSpeechRate(rate) }
+    }
+
+    fun setPreferUsVoice(prefer: Boolean) {
+        viewModelScope.launch { prefsStore.setPreferAmericanEnglish(prefer) }
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setNotificationsEnabled(enabled)
+            NotificationScheduler.rescheduleAll(app)
+        }
+    }
+
+    fun setQuietHours(enabled: Boolean, startHour: Int, endHour: Int) {
+        viewModelScope.launch { prefsStore.setQuietHours(enabled, startHour, endHour) }
+    }
+
+    fun addReminderSchedule(label: String, hour: Int, minute: Int) {
+        viewModelScope.launch {
+            val id = repository.addNotificationSchedule(label, hour, minute)
+            NotificationScheduler.scheduleReminder(app, id, hour, minute)
+            emitMessage("Reminder scheduled for %02d:%02d.".format(hour, minute))
+        }
+    }
+
+    fun toggleReminderSchedule(schedule: NotificationScheduleEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateNotificationSchedule(schedule.copy(isEnabled = enabled))
+            if (enabled) NotificationScheduler.scheduleReminder(app, schedule.id, schedule.hour, schedule.minute)
+            else NotificationScheduler.cancelReminder(app, schedule.id)
+        }
+    }
+
+    fun deleteReminderSchedule(schedule: NotificationScheduleEntity) {
+        viewModelScope.launch {
+            NotificationScheduler.cancelReminder(app, schedule.id)
+            repository.deleteNotificationSchedule(schedule)
+            emitMessage("Reminder removed.")
+        }
+    }
+
+    fun sendTestNotificationNow() {
+        viewModelScope.launch {
+            val sent = NotificationScheduler.sendWordNotificationNow(app, forceIgnoreQuietHours = true)
+            emitMessage(
+                if (sent) "Local vocabulary reminder sent!"
+                else "Enable notification permission or add a vocabulary word first."
+            )
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        ttsController.release()
+        audioPlayer.release()
+    }
+}
