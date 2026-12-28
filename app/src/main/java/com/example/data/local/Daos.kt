@@ -222,3 +222,27 @@ interface UserPreferenceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(pref: UserPreferenceEntity)
 }
+
+@Dao
+interface TranscriptionJobDao {
+    @Query("SELECT * FROM transcription_jobs ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<TranscriptionJobEntity>>
+
+    @Query("SELECT * FROM transcription_jobs WHERE materialId = :materialId ORDER BY updatedAt DESC LIMIT 1")
+    fun observeLatestForMaterial(materialId: Long): Flow<TranscriptionJobEntity?>
+
+    @Query("SELECT * FROM transcription_jobs WHERE materialId = :materialId ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestForMaterial(materialId: Long): TranscriptionJobEntity?
+
+    @Query("SELECT * FROM transcription_jobs WHERE workId = :workId LIMIT 1")
+    suspend fun getByWorkId(workId: String): TranscriptionJobEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(job: TranscriptionJobEntity)
+
+    @Query("DELETE FROM transcription_jobs WHERE materialId = :materialId AND workId != :keepWorkId")
+    suspend fun deleteOlderForMaterial(materialId: Long, keepWorkId: String)
+
+    @Query("DELETE FROM transcription_jobs WHERE workId = :workId")
+    suspend fun deleteByWorkId(workId: String)
+}

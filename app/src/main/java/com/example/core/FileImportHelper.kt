@@ -44,13 +44,22 @@ object FileImportHelper {
         val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
 
         when {
-            mime.startsWith("audio/") || ext in setOf("mp3", "m4a", "wav", "ogg", "aac") -> {
+            mime.startsWith("video/") || ext in setOf("mp4", "mov", "mkv", "webm") -> {
+                persistReadPermission(context, uri)
+                ImportedFileResult(
+                    displayName = name.substringBeforeLast('.').ifBlank { name },
+                    contentType = "VIDEO",
+                    extractedText = "",
+                    statusNote = "Local video linked. Tap Extract Transcript to transcribe offline with Whisper."
+                )
+            }
+            mime.startsWith("audio/") || ext in setOf("mp3", "m4a", "wav", "flac", "ogg", "opus", "aac") -> {
                 persistReadPermission(context, uri)
                 ImportedFileResult(
                     displayName = name.substringBeforeLast('.').ifBlank { name },
                     contentType = "AUDIO",
                     extractedText = "",
-                    statusNote = "Audio file linked. You can optionally attach a transcript or SRT/VTT file."
+                    statusNote = "Audio file linked. Tap Extract Transcript to transcribe offline with Whisper, or import SRT/VTT."
                 )
             }
             ext == "srt" -> {

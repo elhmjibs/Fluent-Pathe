@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.transcription.ModelRegistry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -34,10 +35,19 @@ data class UserSettings(
     val quietHoursEndHour: Int = 7,
     val lastNotifiedWordId: Long = -1L,
     val lastReviewCompletedDate: String = "",
-    val transcriptionBackendUrl: String = "",
-    val transcriptionEngine: String = TranscriptionEngine.WHISPERX.id,
-    val transcriptionBearerToken: String = ""
+    // On-device whisper.cpp settings (no external transcription backend!)
+    val selectedModelId: String = ModelRegistry.DEFAULT_MODEL_ID,
+    val transcriptionLanguage: String = "en",
+    val transcriptionAutoDetect: Boolean = false,
+    val transcriptionThreads: Int = defaultRecommendedThreads(),
+    val balancedMode: Boolean = true,
+    val allowMobileDataModelDownloads: Boolean = false
 )
+
+fun defaultRecommendedThreads(): Int {
+    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    return (cores / 2).coerceIn(2, 4)
+}
 
 class PreferencesStore(private val context: Context) {
 
@@ -53,12 +63,21 @@ class PreferencesStore(private val context: Context) {
         val QUIET_END = intPreferencesKey("quiet_hours_end")
         val LAST_NOTIFIED_WORD = longPreferencesKey("last_notified_word_id")
         val LAST_REVIEW_DATE = stringPreferencesKey("last_review_date")
-        val TRANSCRIPTION_BACKEND_URL = stringPreferencesKey("transcription_backend_url")
-        val TRANSCRIPTION_ENGINE = stringPreferencesKey("transcription_engine")
-        val TRANSCRIPTION_TOKEN = stringPreferencesKey("transcription_bearer_token")
+        val SELECTED_MODEL_ID = stringPreferencesKey("whisper_selected_model_id")
+        val TRANSCRIPTION_LANGUAGE = stringPreferencesKey("whisper_language")
+        val TRANSCRIPTION_AUTO_DETECT = booleanPreferencesKey("whisper_auto_detect")
+        val TRANSCRIPTION_THREADS = intPreferencesKey("whisper_threads")
+        val BALANCED_MODE = booleanPreferencesKey("whisper_balanced_mode")
+        val ALLOW_MOBILE_DATA_MODELS = booleanPreferencesKey("whisper_allow_mobile_data")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+        val rawModelId = prefs[Keys.SELECTED_MODEL_ID]
+        val validModelId = if (ModelRegistry.findById(rawModelId) != null) {
+            rawModelId!!
+        } else {
+            ModelRegistry.DEFAULT_MODEL_ID
+        }
         UserSettings(
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
@@ -73,9 +92,12 @@ class PreferencesStore(private val context: Context) {
             quietHoursEndHour = prefs[Keys.QUIET_END] ?: 7,
             lastNotifiedWordId = prefs[Keys.LAST_NOTIFIED_WORD] ?: -1L,
             lastReviewCompletedDate = prefs[Keys.LAST_REVIEW_DATE] ?: "",
-            transcriptionBackendUrl = prefs[Keys.TRANSCRIPTION_BACKEND_URL] ?: "",
-            transcriptionEngine = prefs[Keys.TRANSCRIPTION_ENGINE] ?: TranscriptionEngine.WHISPERX.id,
-            transcriptionBearerToken = prefs[Keys.TRANSCRIPTION_TOKEN] ?: ""
+            selectedModelId = validModelId,
+            transcriptionLanguage = prefs[Keys.TRANSCRIPTION_LANGUAGE] ?: "en",
+            transcriptionAutoDetect = prefs[Keys.TRANSCRIPTION_AUTO_DETECT] ?: false,
+            transcriptionThreads = (prefs[Keys.TRANSCRIPTION_THREADS] ?: defaultRecommendedThreads()).coerceIn(1, 8),
+            balancedMode = prefs[Keys.BALANCED_MODE] ?: true,
+            allowMobileDataModelDownloads = prefs[Keys.ALLOW_MOBILE_DATA_MODELS] ?: false
         )
     }
 
@@ -117,11 +139,32 @@ class PreferencesStore(private val context: Context) {
         context.dataStore.edit { it[Keys.LAST_NOTIFIED_WORD] = id }
     }
 
-    suspend fun setTranscriptionConfig(url: String, engineId: String, bearerToken: String) {
+    suspend fun setSelectedModelId(modelId: String) {
+        if (ModelRegistry.findById(modelId) == null) return
+        context.dataStore.edit { it[Keys.SELECTED_MODEL_ID] = modelId }
+    }
+
+    suspend fun setTranscriptionLanguage(languageCode: String, autoDetect: Boolean) {
         context.dataStore.edit {
-            it[Keys.TRANSCRIPTION_BACKEND_URL] = url.trim()
-            it[Keys.TRANSCRIPTION_ENGINE] = engineId
-            it[Keys.TRANSCRIPTION_TOKEN] = bearerToken.trim()
+            it[Keys.TRANSCRIPTION_LANGUAGE] = languageCode.ifBlank { "en" }
+            it[Keys.TRANSCRIPTION_AUTO_DETECT] = autoDetect
         }
+    }
+
+    suspend fun setTranscriptionThreads(threads: Int) {
+        context.dataStore.edit { it[Keys.TRANSCRIPTION_THREADS] = threads.coerceIn(1, 8) }
+    }
+
+    suspend fun setBalancedMode(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.BALANCED_MODE] = enabled
+            if (enabled) {
+                it[Keys.TRANSCRIPTION_THREADS] = defaultRecommendedThreads()
+            }
+        }
+    }
+
+    suspend fun setAllowMobileDataModelDownloads(allow: Boolean) {
+        context.dataStore.edit { it[Keys.ALLOW_MOBILE_DATA_MODELS] = allow }
     }
 }

@@ -154,7 +154,9 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
     val schedules by viewModel.notificationSchedules.collectAsStateWithLifecycle()
     val pendingNavRoute by viewModel.pendingNavRoute.collectAsStateWithLifecycle()
     val transcriptStatus by viewModel.transcriptStatus.collectAsStateWithLifecycle()
-    val backendTestState by viewModel.backendTestState.collectAsStateWithLifecycle()
+    val modelStatuses by viewModel.modelStatuses.collectAsStateWithLifecycle()
+    val transcriptionProgressMap by viewModel.transcriptionProgressMap.collectAsStateWithLifecycle()
+    val availableStorageBytes by viewModel.availableStorageBytes.collectAsStateWithLifecycle()
     val resumeMediaHolder = remember { object { var action: () -> Unit = {} } }
 
     val savedWordSet = remember(vocabulary) {
@@ -272,7 +274,7 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
                                 onOpenVocabulary = { navigateTopLevel(Routes.VOCABULARY) },
                                 onOpenMaterial = { mat ->
-                                    if (mat.contentType in setOf("YOUTUBE", "SRT", "VTT", "AUDIO")) {
+                                    if (mat.contentType in setOf("YOUTUBE", "SRT", "VTT", "AUDIO", "VIDEO")) {
                                         navController.navigate(Routes.videoPlayer(mat.id))
                                     } else {
                                         navController.navigate(Routes.reader(mat.id))
@@ -287,7 +289,7 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 materials = materials,
                                 collections = collections,
                                 onOpenMaterial = { mat ->
-                                    if (mat.contentType in setOf("YOUTUBE", "SRT", "VTT", "AUDIO")) {
+                                    if (mat.contentType in setOf("YOUTUBE", "SRT", "VTT", "AUDIO", "VIDEO")) {
                                         navController.navigate(Routes.videoPlayer(mat.id))
                                     } else {
                                         navController.navigate(Routes.reader(mat.id))
@@ -346,6 +348,8 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 settings = settings,
                                 ttsState = ttsState,
                                 schedules = schedules,
+                                modelStatuses = modelStatuses,
+                                availableStorageBytes = availableStorageBytes,
                                 onThemeChange = viewModel::setThemeMode,
                                 onDailyGoalChange = viewModel::setDailyGoal,
                                 onTtsRateChange = viewModel::setTtsRate,
@@ -357,9 +361,15 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onDeleteSchedule = viewModel::deleteReminderSchedule,
                                 onTestNotification = viewModel::sendTestNotificationNow,
                                 onTestVoice = { viewModel.ttsController.speakWord("Welcome to FluentPath. Steady daily practice leads to lasting fluency.") },
-                                backendTestState = backendTestState,
-                                onSaveTranscriptionConfig = viewModel::saveTranscriptionConfig,
-                                onTestTranscriptionBackend = viewModel::testTranscriptionBackend
+                                onSelectModel = viewModel::setSelectedModel,
+                                onDownloadModel = viewModel::downloadModel,
+                                onCancelModelDownload = viewModel::cancelModelDownload,
+                                onDeleteModel = viewModel::deleteModel,
+                                onVerifyModel = viewModel::verifyModel,
+                                onLanguageChange = viewModel::setTranscriptionLanguage,
+                                onThreadsChange = viewModel::setTranscriptionThreads,
+                                onBalancedModeChange = viewModel::setBalancedMode,
+                                onAllowMobileDataChange = viewModel::setAllowMobileDataModelDownloads
                             )
                         }
 
@@ -409,7 +419,9 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 audioPlayer = viewModel.audioPlayer,
                                 audioState = audioState,
                                 transcriptStatus = transcriptStatus,
-                                backendConfigured = settings.transcriptionBackendUrl.isNotBlank(),
+                                selectedModelId = settings.selectedModelId,
+                                modelStatus = modelStatuses[settings.selectedModelId],
+                                transcriptionProgress = transcriptionProgressMap[matId],
                                 onWordClick = { word, sentence ->
                                     viewModel.openWordPopup(word, sentence, mat?.title ?: "Video", matId)
                                 },
@@ -418,7 +430,10 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 },
                                 onImportSubtitleUri = { uri -> viewModel.importSubtitlesForMaterial(context, matId, uri) },
                                 onAttachManualTranscript = { text -> viewModel.attachManualTranscript(matId, text) },
-                                onRequestBackendTranscript = viewModel::requestBackendTranscript,
+                                onStartLocalTranscription = viewModel::startLocalTranscription,
+                                onCancelLocalTranscription = viewModel::cancelLocalTranscription,
+                                onDismissTranscriptionProgress = viewModel::dismissTranscriptionProgress,
+                                onDownloadSelectedModel = viewModel::downloadModel,
                                 onClearTranscriptStatus = viewModel::clearTranscriptStatus,
                                 onOpenSettings = { navigateTopLevel(Routes.SETTINGS) },
                                 onSaveProgress = { idx, total, posMs ->

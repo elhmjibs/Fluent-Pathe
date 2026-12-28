@@ -67,7 +67,9 @@ data class SubtitleCueEntity(
     val endMs: Long,
     val text: String,
     /** WORD, SENTENCE, or UNTIMED — never fabricate WORD timings when only cue timings exist. */
-    val timingSource: String = "SENTENCE"
+    val timingSource: String = "SENTENCE",
+    /** ENGINE_TOKEN_DERIVED, FORCED_ALIGNMENT, SENTENCE_ONLY, or UNTIMED. */
+    val timingProvenance: String = "SENTENCE_ONLY"
 )
 
 @Entity(
@@ -276,4 +278,34 @@ data class AiCacheEntity(
 data class UserPreferenceEntity(
     @PrimaryKey @ColumnInfo(name = "pref_key") val key: String,
     val value: String
+)
+
+@Entity(
+    tableName = "transcription_jobs",
+    foreignKeys = [
+        ForeignKey(
+            entity = LearningMaterialEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["materialId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("materialId"), Index("stage")]
+)
+data class TranscriptionJobEntity(
+    @PrimaryKey val workId: String,
+    val materialId: Long,
+    val modelId: String,
+    val stage: String,
+    val progressPercent: Int = 0,
+    val message: String = "",
+    val detectedLanguage: String? = null,
+    val timingProvenance: String? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val cueCount: Int = 0,
+    val wordTimedCueCount: Int = 0,
+    val elapsedMs: Long = 0L,
+    val startedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )

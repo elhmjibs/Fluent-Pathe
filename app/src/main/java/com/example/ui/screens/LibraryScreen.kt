@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -122,7 +123,7 @@ fun LibraryScreen(
         }
     }
 
-    val types = listOf("ALL", "YOUTUBE", "STORY", "ARTICLE", "TEXT", "PDF", "TXT", "SRT", "VTT", "AUDIO")
+    val types = listOf("ALL", "YOUTUBE", "VIDEO", "AUDIO", "STORY", "ARTICLE", "TEXT", "PDF", "TXT", "SRT", "VTT")
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -230,7 +231,7 @@ fun LibraryScreen(
                     EmptyStateCard(
                         icon = Icons.Rounded.AutoStories,
                         title = "No matching materials",
-                        message = "Add a YouTube link, paste an article or story, or import PDF, TXT, SRT, VTT, or audio files.",
+                        message = "Add a YouTube link, paste an article or story, or import PDF, TXT, SRT, VTT, audio, or video files.",
                         actionLabel = "Add Material",
                         onAction = { showAddSheet = true }
                     )
@@ -268,6 +269,7 @@ fun LibraryScreen(
                         "application/x-subrip",
                         "text/vtt",
                         "audio/*",
+                        "video/*",
                         "*/*"
                     )
                 )
@@ -371,6 +373,7 @@ private fun LibraryItemCard(
         "PDF" -> Icons.Rounded.PictureAsPdf
         "SRT", "VTT" -> Icons.Rounded.Subtitles
         "AUDIO" -> Icons.Rounded.AudioFile
+        "VIDEO" -> Icons.Rounded.Videocam
         else -> Icons.Rounded.Description
     }
     val dateStr = remember(item.importDate) {
@@ -602,7 +605,7 @@ private fun AddMaterialSheet(
                         ) {
                             Text("Supported local files", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Select PDF documents, TXT files, SRT or VTT subtitles, or Audio files (MP3/M4A/WAV) using Android's secure document picker — no broad storage permission required.",
+                                "Select PDF documents, TXT files, SRT or VTT subtitles, audio (MP3, M4A, AAC, WAV, FLAC, OGG, OPUS), or local video (MP4, MOV, MKV, WEBM) using Android's secure document picker. Local audio and video transcribe 100% offline with Whisper.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

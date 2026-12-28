@@ -10,17 +10,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+import android.view.SurfaceView
+import androidx.media3.common.VideoSize
+
 data class AudioPlaybackState(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val speed: Float = 1.0f,
+    val videoAspectRatio: Float = 16f / 9f,
     val error: String? = null
 )
 
 class AudioPlayerController(context: Context) {
     private val appContext = context.applicationContext
     private var player: ExoPlayer? = null
+    private var attachedSurface: SurfaceView? = null
 
     private val _state = MutableStateFlow(AudioPlaybackState())
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
@@ -40,20 +45,40 @@ class AudioPlayerController(context: Context) {
                         )
                     }
 
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                                videoSize.height.toFloat()
+                            _state.value = _state.value.copy(
+                                videoAspectRatio = ratio.coerceIn(0.5f, 2.5f)
+                            )
+                        }
+                    }
+
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         _state.value = _state.value.copy(
                             isPlaying = false,
-                            error = "Could not play audio file: ${error.localizedMessage ?: "unknown error"}"
+                            error = "Could not play media file: ${error.localizedMessage ?: "unknown error"}"
                         )
                     }
                 })
+                attachedSurface?.let { setVideoSurfaceView(it) }
                 setMediaItem(MediaItem.fromUri(Uri.parse(uriString)))
                 prepare()
             }
             player = exo
             _state.value = AudioPlaybackState(speed = 1.0f)
         }.onFailure { err ->
-            _state.value = AudioPlaybackState(error = err.localizedMessage ?: "Unable to open audio.")
+            _state.value = AudioPlaybackState(error = err.localizedMessage ?: "Unable to open media file.")
+        }
+    }
+
+    fun attachVideoSurfaceView(surfaceView: SurfaceView?) {
+        attachedSurface = surfaceView
+        if (surfaceView != null) {
+            player?.setVideoSurfaceView(surfaceView)
+        } else {
+            player?.clearVideoSurface()
         }
     }
 
@@ -84,6 +109,7 @@ class AudioPlayerController(context: Context) {
     }
 
     fun release() {
+        attachedSurface = null
         player?.release()
         player = null
         _state.value = AudioPlaybackState()

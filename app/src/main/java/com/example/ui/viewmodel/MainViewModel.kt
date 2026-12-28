@@ -28,12 +28,13 @@ import com.example.data.local.ReviewSessionEntity
 import com.example.data.local.SubtitleCueEntity
 import com.example.data.local.VocabEntity
 import com.example.data.local.VocabWithDetails
-import com.example.core.BackendHealthResult
 import com.example.core.SubtitleFormat
-import com.example.core.TranscriptionEngine
-import com.example.core.TranscriptionErrorType
-import com.example.core.TranscriptionResult
+import com.example.core.transcription.ModelRegistry
+import com.example.core.transcription.ModelStatusInfo
+import com.example.core.transcription.TranscriptionProgress
+import com.example.core.transcription.TranscriptionStage
 import com.example.data.local.SubtitleCueWithWords
+import com.example.data.local.TranscriptionJobEntity
 import com.example.data.repository.AttachTranscriptResult
 import com.example.data.repository.SaveVocabResult
 import com.example.data.repository.VocabDraft
@@ -124,19 +125,13 @@ sealed interface TranscriptStatusState {
     data class Error(val message: String, val showSettingsAction: Boolean = false) : TranscriptStatusState
 }
 
-sealed interface BackendTestState {
-    data object Idle : BackendTestState
-    data object Checking : BackendTestState
-    data class Online(val engine: String, val wordAlignmentAvailable: Boolean) : BackendTestState
-    data class Error(val message: String) : BackendTestState
-}
-
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as FluentPathApp
     private val repository = app.container.repository
     private val prefsStore = app.container.preferencesStore
     private val aiService = app.container.aiService
-    private val transcriptionRepository = app.container.transcriptionRepository
+    val modelManager = app.container.modelManager
+    val transcriptionManager = app.container.transcriptionManager
     val ttsController = app.container.ttsController
     val audioPlayer = app.container.audioPlayer
 
@@ -194,18 +189,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _transcriptStatus = MutableStateFlow<TranscriptStatusState>(TranscriptStatusState.Idle)
     val transcriptStatus: StateFlow<TranscriptStatusState> = _transcriptStatus.asStateFlow()
 
-    private val _backendTestState = MutableStateFlow<BackendTestState>(BackendTestState.Idle)
-    val backendTestState: StateFlow<BackendTestState> = _backendTestState.asStateFlow()
+    val modelStatuses: StateFlow<Map<String, ModelStatusInfo>> = modelManager.statuses
+    val transcriptionProgressMap: StateFlow<Map<Long, TranscriptionProgress>> =
+        transcriptionManager.progressByMaterial
+
+    private val _availableStorageBytes = MutableStateFlow(0L)
+    val availableStorageBytes: StateFlow<Long> = _availableStorageBytes.asStateFlow()
 
     init {
         viewModelScope.launch {
             repository.ensureSeededIfFirstLaunch()
             NotificationScheduler.rescheduleAll(app)
+            refreshStorageStats()
+            modelManager.cleanTempPartialFiles()
         }
         viewModelScope.launch {
             settings.collect { s ->
                 ttsController.updatePreferences(s.ttsSpeechRate, s.preferAmericanEnglish)
             }
+        }
+        viewModelScope.launch {
+            repository.observeTranscriptionJobs().collect { jobs ->
+                jobs.forEach { transcriptionManager.restoreFromEntity(it) }
+            }
+        }
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _availableStorageBytes.value = modelManager.getAvailableStorageBytes()
         }
     }
 
@@ -243,7 +255,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     extractedText = "",
                     category = "Video",
                     youtubeVideoId = videoId,
-                    statusNote = "Video added from Share menu. Import an SRT/VTT file, paste a transcript, or configure a WhisperX backend in Settings."
+                    statusNote = "Video added from Share menu. Import an SRT/VTT file or paste a transcript. Official YouTube embed does not expose raw audio for offline Whisper."
                 )
                 emitMessage("YouTube video added to your library.")
                 _pendingNavRoute.value = "video_player/$id"
@@ -319,7 +331,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     contentType = imported.contentType,
                     sourceRef = uri.toString(),
                     extractedText = imported.extractedText,
-                    category = if (imported.contentType == "AUDIO") "Listening" else "Imported",
+                    category = when (imported.contentType) {
+                        "AUDIO" -> "Listening"
+                        "VIDEO" -> "Video"
+                        else -> "Imported"
+                    },
                     collectionId = collectionId,
                     statusNote = imported.statusNote
                 )
@@ -331,7 +347,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
                 when (imported.contentType) {
-                    "SRT", "VTT", "AUDIO" -> _pendingNavRoute.value = "video_player/$id"
+                    "SRT", "VTT", "AUDIO", "VIDEO" -> _pendingNavRoute.value = "video_player/$id"
                     else -> if (imported.extractedText.isNotBlank()) _pendingNavRoute.value = "reader/$id"
                 }
             }.onFailure { err ->
@@ -401,99 +417,129 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestBackendTranscript(material: LearningMaterialEntity) {
+    fun startLocalTranscription(material: LearningMaterialEntity) {
         val currentSettings = settings.value
-        val engine = TranscriptionEngine.entries.firstOrNull { it.id == currentSettings.transcriptionEngine }
-            ?: TranscriptionEngine.WHISPERX
-        if (currentSettings.transcriptionBackendUrl.isBlank()) {
+        val modelSpec = ModelRegistry.findById(currentSettings.selectedModelId) ?: ModelRegistry.defaultModel()
+
+        if (material.contentType.equals("YOUTUBE", ignoreCase = true)) {
             _transcriptStatus.value = TranscriptStatusState.Error(
-                message = "No transcription backend is configured. Add your self-hosted Whisper / faster-whisper / WhisperX HTTPS URL in Settings, or import an SRT/VTT file directly.",
+                message = "The official YouTube player does not expose audio streams to the app. Import a local audio/video file for offline Whisper transcription, or import SRT/VTT captions for YouTube videos."
+            )
+            return
+        }
+        if (material.sourceRef.isBlank()) {
+            _transcriptStatus.value = TranscriptStatusState.Error(
+                message = "This item does not link to a local audio or video file."
+            )
+            return
+        }
+        if (!modelManager.isModelInstalled(modelSpec.id)) {
+            _transcriptStatus.value = TranscriptStatusState.Error(
+                message = "${modelSpec.displayName} is not downloaded yet (${"%.1f".format(modelSpec.sizeMb)} MB). Download it below or in Settings.",
                 showSettingsAction = true
             )
             return
         }
-        _transcriptStatus.value = TranscriptStatusState.Loading("Contacting ${engine.label} backend...")
-        viewModelScope.launch {
-            val result = if (material.contentType.equals("AUDIO", ignoreCase = true) && material.sourceRef.isNotBlank()) {
-                transcriptionRepository.transcribeLocalAudio(
-                    baseUrl = currentSettings.transcriptionBackendUrl,
-                    audioUri = Uri.parse(material.sourceRef),
-                    engine = engine,
-                    bearerToken = currentSettings.transcriptionBearerToken
-                )
-            } else {
-                val sourceUrl = material.youtubeVideoId?.let { SubtitleParser.normalizeYouTubeWatchUrl(it) }
-                    ?: material.sourceRef
-                if (sourceUrl.isBlank()) {
-                    TranscriptionResult.Error(
-                        TranscriptionErrorType.CAPTIONS_UNAVAILABLE,
-                        "This material has no valid media URL or local audio file to transcribe."
-                    )
-                } else {
-                    transcriptionRepository.requestAuthorizedTranscript(
-                        baseUrl = currentSettings.transcriptionBackendUrl,
-                        sourceUrl = sourceUrl,
-                        engine = engine,
-                        bearerToken = currentSettings.transcriptionBearerToken
-                    )
-                }
-            }
 
+        _transcriptStatus.value = TranscriptStatusState.Idle
+        val lang = if (modelSpec.isMultilingual) currentSettings.transcriptionLanguage else "en"
+        val autoDetect = modelSpec.isMultilingual && currentSettings.transcriptionAutoDetect
+        val threads = if (currentSettings.balancedMode) {
+            com.example.core.defaultRecommendedThreads()
+        } else {
+            currentSettings.transcriptionThreads
+        }
+
+        transcriptionManager.startTranscription(
+            materialId = material.id,
+            mediaUri = material.sourceRef,
+            modelId = modelSpec.id,
+            language = lang,
+            autoDetect = autoDetect,
+            threads = threads,
+            useTokenTimestamps = true
+        )
+    }
+
+    fun cancelLocalTranscription(materialId: Long) {
+        transcriptionManager.cancelTranscription(materialId)
+        emitMessage("Transcription cancelled. Existing transcript was preserved.")
+    }
+
+    fun dismissTranscriptionProgress(materialId: Long) {
+        transcriptionManager.clearProgress(materialId)
+    }
+
+    fun downloadModel(modelId: String) {
+        val allowMobile = settings.value.allowMobileDataModelDownloads
+        modelManager.startDownload(modelId, allowMobileData = allowMobile) { result ->
+            refreshStorageStats()
             when (result) {
-                is TranscriptionResult.Success -> {
-                    when (val saved = repository.replaceTranscriptFromBackend(
-                        materialId = material.id,
-                        cues = result.cues,
-                        engineUsed = result.engineUsed,
-                        warnings = result.warnings
-                    )) {
-                        is AttachTranscriptResult.Success -> {
-                            val timingLabel = if (result.hasWordTimings) "word-level sync ready" else "sentence-level timing only"
-                            val msg = "Transcribed ${saved.cueCount} cues via ${result.engineUsed} ($timingLabel)."
-                            _transcriptStatus.value = TranscriptStatusState.Info(msg, result.warnings)
-                            emitMessage(msg)
-                        }
-                        is AttachTranscriptResult.Failure -> {
-                            _transcriptStatus.value = TranscriptStatusState.Error(saved.message)
-                        }
-                    }
+                is com.example.core.transcription.ModelDownloadResult.Success -> {
+                    val spec = ModelRegistry.findById(modelId)
+                    emitMessage("${spec?.displayName ?: "Model"} verified and ready for offline use.")
                 }
-                is TranscriptionResult.Error -> {
-                    _transcriptStatus.value = TranscriptStatusState.Error(
-                        message = result.message,
-                        showSettingsAction = result.type in setOf(
-                            TranscriptionErrorType.NOT_CONFIGURED,
-                            TranscriptionErrorType.INVALID_BACKEND_URL,
-                            TranscriptionErrorType.BACKEND_UNAVAILABLE
-                        )
-                    )
+                is com.example.core.transcription.ModelDownloadResult.Failure -> {
+                    emitMessage(result.error.message)
                 }
             }
         }
     }
 
-    fun saveTranscriptionConfig(url: String, engineId: String, bearerToken: String) {
+    fun cancelModelDownload(modelId: String) {
+        modelManager.cancelDownload(modelId)
+    }
+
+    fun deleteModel(modelId: String) {
         viewModelScope.launch {
-            prefsStore.setTranscriptionConfig(url, engineId, bearerToken)
-            _backendTestState.value = BackendTestState.Idle
-            emitMessage(
-                if (url.isBlank()) "Transcription backend cleared."
-                else "Transcription backend settings saved."
-            )
+            val res = modelManager.deleteModel(modelId)
+            refreshStorageStats()
+            res.onSuccess {
+                emitMessage("Model removed from device storage.")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Could not delete model.")
+            }
         }
     }
 
-    fun testTranscriptionBackend(url: String, bearerToken: String) {
-        _backendTestState.value = BackendTestState.Checking
+    fun verifyModel(modelId: String) {
         viewModelScope.launch {
-            when (val res = transcriptionRepository.checkHealth(url, bearerToken)) {
-                is BackendHealthResult.Online -> {
-                    _backendTestState.value = BackendTestState.Online(res.engine, res.wordAlignmentAvailable)
-                }
-                is BackendHealthResult.Error -> {
-                    _backendTestState.value = BackendTestState.Error(res.message)
-                }
+            val res = modelManager.verifyInstalledModel(modelId)
+            res.onSuccess {
+                emitMessage("Model SHA-256 checksum verified.")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "Model verification failed.")
             }
+        }
+    }
+
+    fun setSelectedModel(modelId: String) {
+        viewModelScope.launch {
+            prefsStore.setSelectedModelId(modelId)
+        }
+    }
+
+    fun setTranscriptionLanguage(code: String, autoDetect: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setTranscriptionLanguage(code, autoDetect)
+        }
+    }
+
+    fun setTranscriptionThreads(threads: Int) {
+        viewModelScope.launch {
+            prefsStore.setTranscriptionThreads(threads)
+        }
+    }
+
+    fun setBalancedMode(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setBalancedMode(enabled)
+        }
+    }
+
+    fun setAllowMobileDataModelDownloads(allow: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setAllowMobileDataModelDownloads(allow)
         }
     }
 

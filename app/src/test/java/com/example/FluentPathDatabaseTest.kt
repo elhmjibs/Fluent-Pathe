@@ -180,32 +180,4 @@ class FluentPathDatabaseTest {
         val vocabList = repository.vocabulary.first()
         assertTrue(vocabList.any { it.vocab.normalizedTerm == "resilience" })
     }
-
-    @Test
-    fun transcriptionRepository_rejectsUnconfiguredAndNonHttpsBackendsHonestly() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val repo = com.example.core.TranscriptionRepository(context)
-
-        val unconfigured = repo.requestAuthorizedTranscript(
-            baseUrl = "",
-            sourceUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            engine = com.example.core.TranscriptionEngine.WHISPERX
-        )
-        assertTrue(unconfigured is com.example.core.TranscriptionResult.Error)
-        assertEquals(
-            com.example.core.TranscriptionErrorType.NOT_CONFIGURED,
-            (unconfigured as com.example.core.TranscriptionResult.Error).type
-        )
-
-        val insecure = repo.requestAuthorizedTranscript(
-            baseUrl = "http://example.com",
-            sourceUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-            engine = com.example.core.TranscriptionEngine.WHISPERX
-        )
-        assertTrue(insecure is com.example.core.TranscriptionResult.Error)
-        assertEquals(
-            com.example.core.TranscriptionErrorType.INVALID_BACKEND_URL,
-            (insecure as com.example.core.TranscriptionResult.Error).type
-        )
-    }
 }

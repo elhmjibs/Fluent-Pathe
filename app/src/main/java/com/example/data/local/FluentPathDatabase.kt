@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReviewEventEntity::class,
         NotificationScheduleEntity::class,
         AiCacheEntity::class,
-        UserPreferenceEntity::class
+        UserPreferenceEntity::class,
+        TranscriptionJobEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class FluentPathDatabase : RoomDatabase() {
@@ -34,6 +35,7 @@ abstract class FluentPathDatabase : RoomDatabase() {
     abstract fun notificationScheduleDao(): NotificationScheduleDao
     abstract fun aiCacheDao(): AiCacheDao
     abstract fun userPreferenceDao(): UserPreferenceDao
+    abstract fun transcriptionJobDao(): TranscriptionJobDao
 
     companion object {
         @Volatile
@@ -63,6 +65,41 @@ abstract class FluentPathDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive v2 -> v3 migration: adds timingProvenance to subtitles (preserving existing
+         * timingSource semantics) and creates transcription_jobs table for on-device Whisper jobs.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE subtitles ADD COLUMN timingProvenance TEXT NOT NULL DEFAULT 'SENTENCE_ONLY'")
+                db.execSQL("UPDATE subtitles SET timingProvenance = 'UNTIMED' WHERE timingSource = 'UNTIMED'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS transcription_jobs (
+                        workId TEXT NOT NULL PRIMARY KEY,
+                        materialId INTEGER NOT NULL,
+                        modelId TEXT NOT NULL,
+                        stage TEXT NOT NULL,
+                        progressPercent INTEGER NOT NULL,
+                        message TEXT NOT NULL,
+                        detectedLanguage TEXT,
+                        timingProvenance TEXT,
+                        errorCode TEXT,
+                        errorMessage TEXT,
+                        cueCount INTEGER NOT NULL,
+                        wordTimedCueCount INTEGER NOT NULL,
+                        elapsedMs INTEGER NOT NULL,
+                        startedAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        FOREIGN KEY(materialId) REFERENCES learning_materials(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transcription_jobs_materialId ON transcription_jobs(materialId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transcription_jobs_stage ON transcription_jobs(stage)")
+            }
+        }
+
         fun getInstance(context: Context): FluentPathDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -70,7 +107,7 @@ abstract class FluentPathDatabase : RoomDatabase() {
                     FluentPathDatabase::class.java,
                     "fluentpath.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

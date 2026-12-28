@@ -9,12 +9,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,15 +23,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,24 +56,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.example.core.ThemeMode
-import com.example.core.TranscriptionEngine
 import com.example.core.TtsState
 import com.example.core.UserSettings
+import com.example.core.transcription.ModelRegistry
+import com.example.core.transcription.ModelState
+import com.example.core.transcription.ModelStatusInfo
+import com.example.core.transcription.SupportedLanguages
 import com.example.data.local.NotificationScheduleEntity
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.viewmodel.BackendTestState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
     ttsState: TtsState,
     schedules: List<NotificationScheduleEntity>,
+    modelStatuses: Map<String, ModelStatusInfo>,
+    availableStorageBytes: Long,
     onThemeChange: (ThemeMode) -> Unit,
     onDailyGoalChange: (Int) -> Unit,
     onTtsRateChange: (Float) -> Unit,
@@ -78,13 +88,30 @@ fun SettingsScreen(
     onDeleteSchedule: (NotificationScheduleEntity) -> Unit,
     onTestNotification: () -> Unit,
     onTestVoice: () -> Unit,
-    backendTestState: BackendTestState = BackendTestState.Idle,
-    onSaveTranscriptionConfig: (url: String, engineId: String, token: String) -> Unit = { _, _, _ -> },
-    onTestTranscriptionBackend: (url: String, token: String) -> Unit = { _, _ -> },
+    onSelectModel: (String) -> Unit,
+    onDownloadModel: (String) -> Unit,
+    onCancelModelDownload: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onVerifyModel: (String) -> Unit,
+    onLanguageChange: (code: String, autoDetect: Boolean) -> Unit,
+    onThreadsChange: (Int) -> Unit,
+    onBalancedModeChange: (Boolean) -> Unit,
+    onAllowMobileDataChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var showAddReminder by remember { mutableStateOf(false) }
+    var deleteConfirmModelId by remember { mutableStateOf<String?>(null) }
+
+    val selectedSpec = remember(settings.selectedModelId) {
+        ModelRegistry.findById(settings.selectedModelId) ?: ModelRegistry.defaultModel()
+    }
+    val installedTotalMb = remember(modelStatuses) {
+        modelStatuses.values
+            .filter { it.state == ModelState.INSTALLED }
+            .sumOf { it.spec.expectedSizeBytes } / (1024.0 * 1024.0)
+    }
+    val freeStorageGb = availableStorageBytes / (1024.0 * 1024.0 * 1024.0)
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -103,7 +130,7 @@ fun SettingsScreen(
             Column {
                 Text("Settings", style = MaterialTheme.typography.displayMedium)
                 Text(
-                    "Personalize your theme, voice, daily goal, and offline reminders.",
+                    "Personalize your theme, voice, offline Whisper models, and reminders.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -128,6 +155,160 @@ fun SettingsScreen(
                                 label = { Text(mode.label) }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // On-Device AI Transcription (whisper.cpp v1.9.6)
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Memory, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("On-Device Whisper Transcription", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "whisper.cpp v1.9.6 CPU · 100% local after model download",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text("Models installed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("%.1f MB used".format(installedTotalMb), fontFamily = MonoFontFamily, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text("Free storage", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (availableStorageBytes > 0L) "%.2f GB".format(freeStorageGb) else "Checking...",
+                                    fontFamily = MonoFontFamily,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+
+                    // Individual model cards
+                    ModelRegistry.MODELS.forEach { spec ->
+                        val status = modelStatuses[spec.id] ?: ModelStatusInfo(spec, ModelState.NOT_DOWNLOADED)
+                        val isSelected = settings.selectedModelId == spec.id
+                        ModelCard(
+                            status = status,
+                            isSelected = isSelected,
+                            onSelect = { onSelectModel(spec.id) },
+                            onDownload = { onDownloadModel(spec.id) },
+                            onCancel = { onCancelModelDownload(spec.id) },
+                            onVerify = { onVerifyModel(spec.id) },
+                            onRequestDelete = { deleteConfirmModelId = spec.id }
+                        )
+                    }
+
+                    // Language & Auto-detect
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Transcription Language", style = MaterialTheme.typography.labelLarge)
+                        if (!selectedSpec.isMultilingual) {
+                            Text(
+                                "${selectedSpec.displayName} is English-only. Select Base Multilingual to transcribe Arabic or other languages.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Auto-detect spoken language", style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = settings.transcriptionAutoDetect,
+                                    onCheckedChange = { onLanguageChange(settings.transcriptionLanguage, it) }
+                                )
+                            }
+                            if (!settings.transcriptionAutoDetect) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    SupportedLanguages.ALL.forEach { lang ->
+                                        FilterChip(
+                                            selected = settings.transcriptionLanguage == lang.code,
+                                            onClick = { onLanguageChange(lang.code, false) },
+                                            label = { Text(lang.label, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Performance & Download options
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Balanced mode", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Recommended CPU thread count for speed without overheating.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.balancedMode,
+                            onCheckedChange = onBalancedModeChange
+                        )
+                    }
+                    if (!settings.balancedMode) {
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("CPU threads", style = MaterialTheme.typography.bodyMedium)
+                                Text("${settings.transcriptionThreads}", fontFamily = MonoFontFamily)
+                            }
+                            Slider(
+                                value = settings.transcriptionThreads.toFloat(),
+                                onValueChange = { onThreadsChange(it.toInt()) },
+                                valueRange = 1f..8f,
+                                steps = 6
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Allow mobile data for model downloads", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Off by default (Wi-Fi only). Does not affect offline transcription.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.allowMobileDataModelDownloads,
+                            onCheckedChange = onAllowMobileDataChange
+                        )
                     }
                 }
             }
@@ -292,104 +473,6 @@ fun SettingsScreen(
             }
         }
 
-        // Optional Self-Hosted Transcription Backend (Whisper / faster-whisper / WhisperX)
-        item {
-            var backendUrl by remember(settings.transcriptionBackendUrl) { mutableStateOf(settings.transcriptionBackendUrl) }
-            var selectedEngine by remember(settings.transcriptionEngine) { mutableStateOf(settings.transcriptionEngine) }
-            var bearerToken by remember(settings.transcriptionBearerToken) { mutableStateOf(settings.transcriptionBearerToken) }
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                shape = MaterialTheme.shapes.large,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Subtitles, null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Transcription Backend (Optional)", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text(
-                        if (settings.transcriptionBackendUrl.isBlank()) {
-                            "Not configured. FluentPath uses local SRT/VTT subtitle import and pasted transcripts by default. To enable automated audio transcription or WhisperX word-level alignment, connect your own HTTPS backend (see docs/TRANSCRIPTION_BACKEND.md)."
-                        } else {
-                            "Connected to your configured HTTPS backend. Authorized captions and audio uploads use this endpoint only."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = backendUrl,
-                        onValueChange = { backendUrl = it },
-                        label = { Text("Backend HTTPS URL") },
-                        placeholder = { Text("https://whisper.yourdomain.com") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_transcription_url_input")
-                    )
-                    OutlinedTextField(
-                        value = bearerToken,
-                        onValueChange = { bearerToken = it },
-                        label = { Text("Optional access token (stored locally)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_transcription_token_input")
-                    )
-                    Text("Preferred engine", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TranscriptionEngine.entries.forEach { eng ->
-                            FilterChip(
-                                selected = selectedEngine == eng.id,
-                                onClick = { selectedEngine = eng.id },
-                                label = { Text(eng.id, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-                    when (backendTestState) {
-                        BackendTestState.Idle -> Unit
-                        BackendTestState.Checking -> {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text("Checking backend health...", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        is BackendTestState.Online -> {
-                            Text(
-                                "Online — engine: ${backendTestState.engine} (word alignment: ${if (backendTestState.wordAlignmentAvailable) "available" else "unavailable"})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                        is BackendTestState.Error -> {
-                            Text(
-                                backendTestState.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { onSaveTranscriptionConfig(backendUrl, selectedEngine, bearerToken) },
-                            modifier = Modifier.testTag("settings_save_transcription_button")
-                        ) {
-                            Text("Save")
-                        }
-                        OutlinedButton(
-                            onClick = { onTestTranscriptionBackend(backendUrl, bearerToken) },
-                            enabled = backendUrl.isNotBlank(),
-                            modifier = Modifier.testTag("settings_test_transcription_button")
-                        ) {
-                            Text("Test Connection")
-                        }
-                    }
-                }
-            }
-        }
-
         // Offline & AI Transparency Card
         item {
             Surface(
@@ -400,16 +483,36 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.OfflinePin, null, tint = MaterialTheme.colorScheme.tertiary)
-                        Text("Offline-First & AI Architecture", style = MaterialTheme.typography.titleMedium)
+                        Text("Offline-First & Privacy", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        "All vocabulary, learning materials, subtitles, FSRS review history, analytics, TTS (when US English voice pack is installed), and local reminders operate 100% offline without login.\n\nOptional Gemini AI features use Firebase AI Logic with App Check attestation (no API key hardcoded in this app) and cache valid responses locally.",
+                        "Personal audio and video files never leave your device for transcription. Once a Whisper model is downloaded from the official Hugging Face repository and SHA-256 verified, speech recognition works 100% offline.\n\nVocabulary, materials, subtitles, FSRS reviews, analytics, TTS, and reminders all work locally without login. Optional Gemini vocabulary helper features use Firebase AI Logic with App Check attestation.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
+    }
+
+    deleteConfirmModelId?.let { id ->
+        val spec = ModelRegistry.findById(id)
+        AlertDialog(
+            onDismissRequest = { deleteConfirmModelId = null },
+            title = { Text("Delete Whisper Model?") },
+            text = {
+                Text("Remove ${spec?.displayName ?: id} (${"%.1f".format(spec?.sizeMb ?: 0.0)} MB) from device storage? Existing transcripts and vocabulary are unaffected.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onDeleteModel(id)
+                    deleteConfirmModelId = null
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmModelId = null }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showAddReminder) {
@@ -445,5 +548,152 @@ fun SettingsScreen(
                 TextButton(onClick = { showAddReminder = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ModelCard(
+    status: ModelStatusInfo,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onVerify: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val spec = status.spec
+    Surface(
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("model_card_${spec.id}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(spec.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        if (spec.isDefault) {
+                            Text(
+                                "Default",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Text(
+                        "${spec.profile.label} · ${spec.languageSupport} · ${"%.1f".format(spec.sizeMb)} MB · ~${spec.recommendedRamMb} MB RAM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                when (status.state) {
+                    ModelState.INSTALLED ->
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Installed", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(20.dp))
+                    ModelState.DOWNLOADING, ModelState.VERIFYING ->
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else -> Unit
+                }
+            }
+
+            Text(
+                spec.recommendedFor,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (status.state == ModelState.DOWNLOADING || status.state == ModelState.VERIFYING) {
+                LinearProgressIndicator(
+                    progress = { status.progressPercent.coerceIn(0, 100) / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    if (status.state == ModelState.VERIFYING) "Verifying SHA-256 checksum..."
+                    else "Downloading ${status.progressPercent}% (${"%.1f".format(status.downloadedBytes / (1024.0 * 1024.0))} / ${"%.1f".format(spec.sizeMb)} MB)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = MonoFontFamily
+                )
+            }
+
+            status.lastError?.let { err ->
+                Text(
+                    err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (status.state == ModelState.ERROR || status.state == ModelState.CORRUPTED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (status.state) {
+                    ModelState.INSTALLED -> {
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = onSelect,
+                            label = { Text(if (isSelected) "Active" else "Use Model") },
+                            modifier = Modifier.testTag("select_model_${spec.id}")
+                        )
+                        IconButton(
+                            onClick = onVerify,
+                            modifier = Modifier.testTag("verify_model_${spec.id}")
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = "Verify model checksum")
+                        }
+                        IconButton(
+                            onClick = onRequestDelete,
+                            enabled = !status.isInUse,
+                            modifier = Modifier.testTag("delete_model_${spec.id}")
+                        ) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete model")
+                        }
+                    }
+                    ModelState.DOWNLOADING, ModelState.VERIFYING -> {
+                        OutlinedButton(
+                            onClick = onCancel,
+                            modifier = Modifier.testTag("cancel_download_${spec.id}")
+                        ) { Text("Pause") }
+                    }
+                    ModelState.CORRUPTED -> {
+                        Button(onClick = onDownload) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Re-download")
+                        }
+                        IconButton(onClick = onRequestDelete) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete corrupted model")
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = onDownload,
+                            modifier = Modifier.testTag("download_model_${spec.id}")
+                        ) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (status.downloadedBytes > 0L) "Resume" else "Download")
+                        }
+                        if (!isSelected) {
+                            TextButton(onClick = onSelect) { Text("Set Active") }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

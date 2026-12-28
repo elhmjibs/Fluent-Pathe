@@ -71,4 +71,24 @@ object TranscriptSyncEngine {
             else -> TimingSource.UNTIMED
         }
     }
+
+    fun summarizeProvenance(cues: List<SubtitleCueWithWords>): com.example.core.transcription.TimingProvenance {
+        if (cues.isEmpty()) return com.example.core.transcription.TimingProvenance.UNTIMED
+        val withWords = cues.filter { it.cue.timingSource == TimingSource.WORD.name && it.words.isNotEmpty() }
+        if (withWords.isNotEmpty()) {
+            return if (withWords.any {
+                    it.cue.timingProvenance == com.example.core.transcription.TimingProvenance.ENGINE_TOKEN_DERIVED.name
+                }
+            ) {
+                com.example.core.transcription.TimingProvenance.ENGINE_TOKEN_DERIVED
+            } else {
+                com.example.core.transcription.TimingProvenance.FORCED_ALIGNMENT
+            }
+        }
+        return if (cues.any { it.cue.timingSource != TimingSource.UNTIMED.name && it.cue.startMs >= 0L }) {
+            com.example.core.transcription.TimingProvenance.SENTENCE_ONLY
+        } else {
+            com.example.core.transcription.TimingProvenance.UNTIMED
+        }
+    }
 }
