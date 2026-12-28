@@ -97,6 +97,11 @@ fun SettingsScreen(
     onThreadsChange: (Int) -> Unit,
     onBalancedModeChange: (Boolean) -> Unit,
     onAllowMobileDataChange: (Boolean) -> Unit,
+    onGeminiKeyChange: (String) -> Unit = {},
+    onNewWordsPerDayChange: (Int) -> Unit = {},
+    onNotificationTimeChange: (Int, Int) -> Unit = { _, _ -> },
+    onArticleTopicsChange: (String) -> Unit = {},
+    onEnglishLevelChange: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -130,10 +135,102 @@ fun SettingsScreen(
             Column {
                 Text("Settings", style = MaterialTheme.typography.displayMedium)
                 Text(
-                    "Personalize your theme, voice, offline Whisper models, and reminders.",
+                    "Your vocabulary system: daily article, review, reminders, and AI.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // Vocabulary-first: Gemini key, daily article, reminder choices
+        item {
+            var keyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+            var topicsDraft by remember(settings.articleTopics) { mutableStateOf(settings.articleTopics) }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Daily article & AI speaking", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Paste a free Gemini API key from aistudio.google.com. It stays on this " +
+                            "device and powers your daily article and speaking chat. " +
+                            "Without a key, FluentPath uses offline articles.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = keyDraft,
+                        onValueChange = { keyDraft = it },
+                        label = { Text("Gemini API key (free)") },
+                        placeholder = { Text("AIza…") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onGeminiKeyChange(keyDraft) }) { Text("Save key") }
+                        if (settings.geminiApiKey.isNotBlank()) {
+                            OutlinedButton(onClick = { keyDraft = ""; onGeminiKeyChange("") }) {
+                                Text("Remove key")
+                            }
+                        }
+                    }
+                    Text("English level", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Beginner", "Intermediate", "Advanced").forEach { level ->
+                            FilterChip(
+                                selected = settings.englishLevel == level,
+                                onClick = { onEnglishLevelChange(level) },
+                                label = { Text(level) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = topicsDraft,
+                        onValueChange = { topicsDraft = it },
+                        label = { Text("Article topics (comma separated)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(onClick = { onArticleTopicsChange(topicsDraft) }) {
+                        Text("Save topics")
+                    }
+                    Text(
+                        "New words per day: ${settings.newWordsPerDay}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(5, 10, 15, 20).forEach { count ->
+                            FilterChip(
+                                selected = settings.newWordsPerDay == count,
+                                onClick = { onNewWordsPerDayChange(count) },
+                                label = { Text("$count") }
+                            )
+                        }
+                    }
+                    Text(
+                        "Daily vocabulary reminder: %02d:%02d".format(
+                            settings.notificationHour, settings.notificationMinute
+                        ),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(7, 9, 12, 18, 20).forEach { hour ->
+                            FilterChip(
+                                selected = settings.notificationHour == hour &&
+                                    settings.notificationMinute == 0,
+                                onClick = { onNotificationTimeChange(hour, 0) },
+                                label = { Text("%02d:00".format(hour)) }
+                            )
+                        }
+                    }
+                    Text(
+                        "The reminder lists the words you most need to practice that day.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

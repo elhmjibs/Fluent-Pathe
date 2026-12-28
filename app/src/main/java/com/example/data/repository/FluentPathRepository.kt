@@ -606,6 +606,25 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
         db.learningMaterialDao().updateProgress(materialId, percent, percent >= 95, now)
     }
 
+    /** Today's cached daily article, if it was already generated/imported. */
+    suspend fun findDailyArticle(dateKey: String): LearningMaterialEntity? =
+        db.learningMaterialDao().getBySourceRef(
+            com.example.core.DailyArticleLogic.sourceRefFor(dateKey)
+        )
+
+    /** Stores a generated/bundled daily article as a normal reading material. */
+    suspend fun saveDailyArticle(
+        dateKey: String,
+        article: com.example.core.DailyArticle
+    ): Long = addLearningMaterial(
+        title = article.title,
+        contentType = "ARTICLE",
+        sourceRef = com.example.core.DailyArticleLogic.sourceRefFor(dateKey),
+        extractedText = article.body,
+        category = "Daily article · ${article.topic}",
+        statusNote = "Daily article (${article.source}). Tap any word to save it."
+    )
+
     suspend fun getDueVocabulary(nowMs: Long = System.currentTimeMillis()): List<VocabWithDetails> {
         val dueEntities = db.vocabDao().getDueWords(nowMs)
         return dueEntities.mapNotNull { db.vocabDao().getByIdWithDetails(it.id) }

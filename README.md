@@ -2,6 +2,19 @@
 
 FluentPath is a native Android application built with Kotlin, Jetpack Compose, Material 3, Room, Coroutines/Flow, DataStore, WorkManager, Android TextToSpeech, Media3 ExoPlayer, and optional Firebase AI Logic (Gemini).
 
+## Vocabulary-First Rebuild (2026-12-28)
+FluentPath is now organized around one goal: **growing vocabulary**.
+Tabs are **Today · Read · Words · Speak · Library** (Review and Progress open from Today/Words).
+
+- **Today:** due words, daily goal, streak, today's article, weakest words, audiobook and speaking shortcuts.
+- **Read:** a new article every day on mixed topics at your level. Tap any unknown word to see its meaning/Arabic and save it. With a free Gemini key (Settings, from https://aistudio.google.com) the article is AI-generated and cached for the day in Room; without a key, a bundled offline article pack is used.
+- **Words:** smart FSRS review queue (due + weakest first, new words capped per day in Settings), weak-word insight, and a **vocabulary audiobook** that reads saved words with meaning + example (play/pause/next/previous).
+- **Speak:** AI speaking chat — speak or type, the teacher replies out loud (TTS), gently corrects you, and asks the next question. Works with the same free Gemini key; offline fallback prompts without one.
+- **Reminders:** one daily notification at the time you choose in Settings, listing how many words are due and which weak words to focus on.
+- **Settings:** Gemini key (stored only on-device, never hardcoded), English level, article topics, new words per day, reminder time.
+
+Removed in the rebuild: the old Home screen (replaced by Today) and the separate Review/Progress tabs (same screens, now opened from Today/Words). No user data, tables, or migrations were removed.
+
 ## Core Features
 - **Offline-First Architecture:** All vocabulary, learning materials, subtitles, reading positions, FSRS review history, analytics, and reminders are stored locally in Room (`fluentpath.db`). No account or login is required.
 - **Personal Content Library:** Save YouTube links (including direct Android Share sheet support), stories, articles, plain text, and local PDF/TXT/SRT/VTT/audio/video files using Android's zero-permission Storage Access Framework picker.

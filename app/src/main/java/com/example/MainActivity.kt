@@ -51,7 +51,11 @@ import com.example.ui.components.WordPopupSheet
 import com.example.ui.navigation.Routes
 import com.example.ui.navigation.allRailDestinations
 import com.example.ui.navigation.primaryBottomDestinations
-import com.example.ui.screens.HomeScreen
+import com.example.core.ReviewQueueLogic
+import com.example.ui.screens.ReadScreen
+import com.example.ui.screens.SpeakScreen
+import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.WordsHeader
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ProgressScreen
 import com.example.ui.screens.ReaderScreen
@@ -154,6 +158,9 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
     val schedules by viewModel.notificationSchedules.collectAsStateWithLifecycle()
     val pendingNavRoute by viewModel.pendingNavRoute.collectAsStateWithLifecycle()
     val transcriptStatus by viewModel.transcriptStatus.collectAsStateWithLifecycle()
+    val dailyArticle by viewModel.dailyArticleState.collectAsStateWithLifecycle()
+    val audiobook by viewModel.audiobookState.collectAsStateWithLifecycle()
+    val speakChat by viewModel.speakChatState.collectAsStateWithLifecycle()
     val modelStatuses by viewModel.modelStatuses.collectAsStateWithLifecycle()
     val transcriptionProgressMap by viewModel.transcriptionProgressMap.collectAsStateWithLifecycle()
     val availableStorageBytes by viewModel.availableStorageBytes.collectAsStateWithLifecycle()
@@ -179,7 +186,8 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val isTopLevel = currentRoute in setOf(
-        Routes.HOME, Routes.LIBRARY, Routes.VOCABULARY, Routes.REVIEW, Routes.PROGRESS, Routes.SETTINGS
+        Routes.HOME, Routes.READ, Routes.LIBRARY, Routes.VOCABULARY, Routes.SPEAK,
+        Routes.REVIEW, Routes.PROGRESS, Routes.SETTINGS
     )
 
     fun navigateTopLevel(route: String) {
@@ -259,28 +267,44 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                         modifier = if (useRail) Modifier.widthIn(max = 840.dp) else Modifier.fillMaxSize()
                     ) {
                         composable(Routes.HOME) {
-                            HomeScreen(
+                            TodayScreen(
                                 analytics = analytics,
                                 settings = settings,
-                                materials = materials,
-                                recentEvents = reviewEvents,
-                                vocabList = vocabulary,
-                                showSettingsButton = !useRail,
+                                vocabulary = vocabulary,
+                                dailyArticle = dailyArticle,
+                                onEnsureDailyArticle = { viewModel.ensureDailyArticle() },
+                                onOpenDailyArticle = { id -> navController.navigate(Routes.reader(id)) },
                                 onStartReview = {
-                                    navigateTopLevel(Routes.REVIEW)
+                                    navController.navigate(Routes.REVIEW)
                                     viewModel.startReviewSession(practiceAllIfNoneDue = true)
                                 },
-                                onOpenSettings = { navigateTopLevel(Routes.SETTINGS) },
+                                onOpenWords = { navigateTopLevel(Routes.VOCABULARY) },
+                                onOpenSpeak = { navigateTopLevel(Routes.SPEAK) },
                                 onOpenLibrary = { navigateTopLevel(Routes.LIBRARY) },
-                                onOpenVocabulary = { navigateTopLevel(Routes.VOCABULARY) },
-                                onOpenMaterial = { mat ->
-                                    if (mat.contentType in setOf("YOUTUBE", "SRT", "VTT", "AUDIO", "VIDEO")) {
-                                        navController.navigate(Routes.videoPlayer(mat.id))
-                                    } else {
-                                        navController.navigate(Routes.reader(mat.id))
-                                    }
-                                },
+                                onOpenProgress = { navController.navigate(Routes.PROGRESS) },
+                                onOpenSettings = { navigateTopLevel(Routes.SETTINGS) },
                                 onOpenVocabDetail = { id -> navController.navigate(Routes.vocabDetail(id)) }
+                            )
+                        }
+
+                        composable(Routes.READ) {
+                            ReadScreen(
+                                settings = settings,
+                                materials = materials,
+                                dailyArticle = dailyArticle,
+                                onEnsureDailyArticle = { topic -> viewModel.ensureDailyArticle(topic) },
+                                onOpenMaterial = { mat -> navController.navigate(Routes.reader(mat.id)) },
+                                onOpenSettings = { navigateTopLevel(Routes.SETTINGS) }
+                            )
+                        }
+
+                        composable(Routes.SPEAK) {
+                            SpeakScreen(
+                                state = speakChat,
+                                hasGeminiKey = settings.geminiApiKey.isNotBlank(),
+                                onSend = viewModel::sendSpeakMessage,
+                                onSpeak = viewModel::speakText,
+                                onOpenSettings = { navigateTopLevel(Routes.SETTINGS) }
                             )
                         }
 
@@ -317,6 +341,25 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onAddManualVocab = viewModel::saveManualVocab,
                                 onUpdateDuplicate = { existing, draft ->
                                     viewModel.updateVocab(existing, draft, preserveHistory = true)
+                                },
+                                header = {
+                                    WordsHeader(
+                                        dueCount = analytics.dueWords,
+                                        totalCount = vocabulary.size,
+                                        weakTerms = ReviewQueueLogic.weakWords(
+                                            vocabulary.map { it.vocab }, limit = 5
+                                        ).map { it.term },
+                                        audiobook = audiobook,
+                                        onStartReview = {
+                                            navController.navigate(Routes.REVIEW)
+                                            viewModel.startReviewSession(practiceAllIfNoneDue = true)
+                                        },
+                                        onStartAudiobook = viewModel::startAudiobook,
+                                        onPauseAudiobook = viewModel::pauseAudiobook,
+                                        onResumeAudiobook = viewModel::resumeAudiobook,
+                                        onNextAudiobook = viewModel::nextAudiobook,
+                                        onPreviousAudiobook = viewModel::previousAudiobook
+                                    )
                                 }
                             )
                         }
@@ -369,7 +412,12 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onLanguageChange = viewModel::setTranscriptionLanguage,
                                 onThreadsChange = viewModel::setTranscriptionThreads,
                                 onBalancedModeChange = viewModel::setBalancedMode,
-                                onAllowMobileDataChange = viewModel::setAllowMobileDataModelDownloads
+                                onAllowMobileDataChange = viewModel::setAllowMobileDataModelDownloads,
+                                onGeminiKeyChange = viewModel::setGeminiApiKey,
+                                onNewWordsPerDayChange = viewModel::setNewWordsPerDay,
+                                onNotificationTimeChange = viewModel::setNotificationTime,
+                                onArticleTopicsChange = viewModel::setArticleTopics,
+                                onEnglishLevelChange = viewModel::setEnglishLevel
                             )
                         }
 

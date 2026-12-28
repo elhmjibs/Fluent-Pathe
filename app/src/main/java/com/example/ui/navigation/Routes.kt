@@ -2,23 +2,25 @@ package com.example.ui.navigation
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.automirrored.outlined.Article
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.rounded.AutoStories
-import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.ui.graphics.vector.ImageVector
 
 object Routes {
-    const val HOME = "home"
+    const val HOME = "home" // Today
+    const val READ = "read"
     const val LIBRARY = "library"
-    const val VOCABULARY = "vocabulary"
+    const val VOCABULARY = "vocabulary" // Words
+    const val SPEAK = "speak"
     const val REVIEW = "review"
     const val PROGRESS = "progress"
     const val SETTINGS = "settings"
@@ -40,12 +42,15 @@ data class TopLevelDestination(
     val testTag: String
 )
 
+// Vocabulary-first navigation: Today, Read, Words, Speak, Library.
+// Review and Progress still exist as destinations (opened from Today/Words),
+// they are just no longer separate tabs competing for attention.
 val primaryBottomDestinations = listOf(
-    TopLevelDestination(Routes.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
-    TopLevelDestination(Routes.LIBRARY, "Library", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories, "nav_library"),
-    TopLevelDestination(Routes.VOCABULARY, "Vocabulary", Icons.Rounded.Translate, Icons.Outlined.Translate, "nav_vocabulary"),
-    TopLevelDestination(Routes.REVIEW, "Review", Icons.Rounded.Psychology, Icons.Outlined.Psychology, "nav_review"),
-    TopLevelDestination(Routes.PROGRESS, "Progress", Icons.Rounded.BarChart, Icons.Outlined.BarChart, "nav_progress")
+    TopLevelDestination(Routes.HOME, "Today", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
+    TopLevelDestination(Routes.READ, "Read", Icons.AutoMirrored.Rounded.Article, Icons.AutoMirrored.Outlined.Article, "nav_read"),
+    TopLevelDestination(Routes.VOCABULARY, "Words", Icons.Rounded.Translate, Icons.Outlined.Translate, "nav_vocabulary"),
+    TopLevelDestination(Routes.SPEAK, "Speak", Icons.Rounded.RecordVoiceOver, Icons.Outlined.RecordVoiceOver, "nav_speak"),
+    TopLevelDestination(Routes.LIBRARY, "Library", Icons.Rounded.AutoStories, Icons.Outlined.AutoStories, "nav_library")
 )
 
 val allRailDestinations = primaryBottomDestinations + TopLevelDestination(

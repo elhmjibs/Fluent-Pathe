@@ -41,7 +41,14 @@ data class UserSettings(
     val transcriptionAutoDetect: Boolean = false,
     val transcriptionThreads: Int = defaultRecommendedThreads(),
     val balancedMode: Boolean = true,
-    val allowMobileDataModelDownloads: Boolean = false
+    val allowMobileDataModelDownloads: Boolean = false,
+    // Vocabulary-first rebuild settings (2026-12-28)
+    val geminiApiKey: String = "",
+    val newWordsPerDay: Int = 10,
+    val notificationHour: Int = 9,
+    val notificationMinute: Int = 0,
+    val articleTopics: String = "Technology, Movies, Cooking, Daily life, Science, Travel",
+    val englishLevel: String = "Intermediate"
 )
 
 fun defaultRecommendedThreads(): Int {
@@ -69,6 +76,12 @@ class PreferencesStore(private val context: Context) {
         val TRANSCRIPTION_THREADS = intPreferencesKey("whisper_threads")
         val BALANCED_MODE = booleanPreferencesKey("whisper_balanced_mode")
         val ALLOW_MOBILE_DATA_MODELS = booleanPreferencesKey("whisper_allow_mobile_data")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val NEW_WORDS_PER_DAY = intPreferencesKey("new_words_per_day")
+        val NOTIFICATION_HOUR = intPreferencesKey("notification_hour")
+        val NOTIFICATION_MINUTE = intPreferencesKey("notification_minute")
+        val ARTICLE_TOPICS = stringPreferencesKey("article_topics")
+        val ENGLISH_LEVEL = stringPreferencesKey("english_level")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -97,7 +110,14 @@ class PreferencesStore(private val context: Context) {
             transcriptionAutoDetect = prefs[Keys.TRANSCRIPTION_AUTO_DETECT] ?: false,
             transcriptionThreads = (prefs[Keys.TRANSCRIPTION_THREADS] ?: defaultRecommendedThreads()).coerceIn(1, 8),
             balancedMode = prefs[Keys.BALANCED_MODE] ?: true,
-            allowMobileDataModelDownloads = prefs[Keys.ALLOW_MOBILE_DATA_MODELS] ?: false
+            allowMobileDataModelDownloads = prefs[Keys.ALLOW_MOBILE_DATA_MODELS] ?: false,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            newWordsPerDay = (prefs[Keys.NEW_WORDS_PER_DAY] ?: 10).coerceIn(1, 50),
+            notificationHour = (prefs[Keys.NOTIFICATION_HOUR] ?: 9).coerceIn(0, 23),
+            notificationMinute = (prefs[Keys.NOTIFICATION_MINUTE] ?: 0).coerceIn(0, 59),
+            articleTopics = prefs[Keys.ARTICLE_TOPICS]?.takeIf { it.isNotBlank() }
+                ?: "Technology, Movies, Cooking, Daily life, Science, Travel",
+            englishLevel = prefs[Keys.ENGLISH_LEVEL]?.takeIf { it.isNotBlank() } ?: "Intermediate"
         )
     }
 
@@ -166,5 +186,28 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setAllowMobileDataModelDownloads(allow: Boolean) {
         context.dataStore.edit { it[Keys.ALLOW_MOBILE_DATA_MODELS] = allow }
+    }
+
+    suspend fun setGeminiApiKey(key: String) {
+        context.dataStore.edit { it[Keys.GEMINI_API_KEY] = key.trim() }
+    }
+
+    suspend fun setNewWordsPerDay(count: Int) {
+        context.dataStore.edit { it[Keys.NEW_WORDS_PER_DAY] = count.coerceIn(1, 50) }
+    }
+
+    suspend fun setNotificationTime(hour: Int, minute: Int) {
+        context.dataStore.edit {
+            it[Keys.NOTIFICATION_HOUR] = hour.coerceIn(0, 23)
+            it[Keys.NOTIFICATION_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun setArticleTopics(topics: String) {
+        context.dataStore.edit { it[Keys.ARTICLE_TOPICS] = topics.trim() }
+    }
+
+    suspend fun setEnglishLevel(level: String) {
+        context.dataStore.edit { it[Keys.ENGLISH_LEVEL] = level.trim().ifBlank { "Intermediate" } }
     }
 }
