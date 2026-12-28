@@ -81,6 +81,11 @@ object TranscriptSyncEngine {
                 }
             ) {
                 com.example.core.transcription.TimingProvenance.ENGINE_TOKEN_DERIVED
+            } else if (withWords.any {
+                    it.cue.timingProvenance == com.example.core.transcription.TimingProvenance.CAPTION_TRACK_WORDS.name
+                }
+            ) {
+                com.example.core.transcription.TimingProvenance.CAPTION_TRACK_WORDS
             } else {
                 com.example.core.transcription.TimingProvenance.FORCED_ALIGNMENT
             }

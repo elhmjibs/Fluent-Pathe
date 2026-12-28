@@ -123,17 +123,17 @@ object NotificationScheduler {
 
         val db = FluentPathDatabase.getInstance(context)
         val now = System.currentTimeMillis()
-        val due = db.vocabDao().getDueWords(now)
-        val pool = if (due.isNotEmpty()) due else db.vocabDao().getAll()
-        if (pool.isEmpty()) return false
-
-        // Avoid repeating the same word consecutively when more than one exists
+        val allWords = db.vocabDao().getAll()
+        if (allWords.isEmpty()) return false
+        val dueWords = ReviewQueueLogic.notificationWords(allWords, now, limit = 5)
+        val dueCount = ReviewQueueLogic.dueCount(allWords, now)
+        val pool = if (dueWords.isNotEmpty()) dueWords else allWords
         val candidate = pool.firstOrNull { it.id != prefs.lastNotifiedWordId } ?: pool.first()
         prefsStore.setLastNotifiedWordId(candidate.id)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("navigate_to", "vocab_detail/${candidate.id}")
+            putExtra("navigate_to", "review")
         }
         val pending = PendingIntent.getActivity(
             context,
@@ -143,19 +143,26 @@ object NotificationScheduler {
         )
 
         val bodyText = buildString {
-            append("Word: ${candidate.term}")
+            if (dueCount > 0) {
+                append("$dueCount word(s) are ready to practice today.")
+                val names = dueWords.joinToString(", ") { it.term }
+                if (names.isNotBlank()) append("\nFocus on: $names")
+            } else {
+                append("No words are due. A quick review keeps them strong.")
+            }
+            append("\nWord of the moment: ${candidate.term}")
             if (candidate.englishDefinition.isNotBlank()) {
                 append("\n${candidate.englishDefinition}")
             }
             if (candidate.arabicTranslation.isNotBlank()) {
                 append("\n${candidate.arabicTranslation}")
             }
-            append("\nCan you remember how to use this word?")
+            append("\nTap to start today's review.")
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_book)
-            .setContentTitle("Daily English Practice")
+            .setContentTitle(if (dueCount > 0) "$dueCount words to practice today" else "Daily English Practice")
             .setContentText("${candidate.term} — ${candidate.englishDefinition.ifBlank { "Tap to review now" }}")
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)

@@ -116,6 +116,7 @@ fun VideoPlayerScreen(
     onRegisterResumeCallback: (() -> Unit) -> Unit,
     onImportSubtitleUri: (Uri) -> Unit,
     onAttachManualTranscript: (String) -> Unit,
+    onFetchYouTubeTranscript: () -> Unit = {},
     onStartLocalTranscription: (LearningMaterialEntity) -> Unit,
     onCancelLocalTranscription: (Long) -> Unit,
     onDismissTranscriptionProgress: (Long) -> Unit,
@@ -533,6 +534,8 @@ fun VideoPlayerScreen(
                             "Word timing (Whisper tokens) — derived locally from whisper.cpp token timestamps."
                         TimingProvenance.FORCED_ALIGNMENT ->
                             "Word timing (aligned) — genuine per-word subtitle timestamps active."
+                        TimingProvenance.CAPTION_TRACK_WORDS ->
+                            "Word timing (YouTube captions) — per-word offsets from the caption track."
                         TimingProvenance.SENTENCE_ONLY ->
                             "Sentence sync only — active sentence highlights without simulated word timing."
                         TimingProvenance.UNTIMED ->
@@ -603,13 +606,29 @@ fun VideoPlayerScreen(
                             isLocalMediaMode ->
                                 "Transcribe this local file 100% offline on your device using Whisper (${selectedSpec.displayName}). No audio is uploaded."
                             else ->
-                                "The official YouTube player does not expose audio streams to FluentPath, so offline Whisper requires an imported audio or video file. For YouTube videos, import SRT/VTT captions or paste text below."
+                                "Fetch this video's captions automatically, then tap any word while it plays. If the video has no captions, import SRT/VTT or paste text below."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(16.dp))
+
+                    if (!isLocalMediaMode && videoId != null) {
+                        Button(
+                            onClick = onFetchYouTubeTranscript,
+                            modifier = Modifier.testTag("empty_fetch_youtube_transcript_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Subtitles,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Fetch YouTube Transcript")
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
 
                     if (isLocalMediaMode && material != null) {
                         Button(
@@ -719,10 +738,10 @@ fun VideoPlayerScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (cueHasRealWords) {
                                             Text(
-                                                text = if (cueProvenance == TimingProvenance.ENGINE_TOKEN_DERIVED) {
-                                                    "Whisper tokens"
-                                                } else {
-                                                    "Aligned words"
+                                                text = when (cueProvenance) {
+                                                    TimingProvenance.ENGINE_TOKEN_DERIVED -> "Whisper tokens"
+                                                    TimingProvenance.CAPTION_TRACK_WORDS -> "Caption words"
+                                                    else -> "Aligned words"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.tertiary

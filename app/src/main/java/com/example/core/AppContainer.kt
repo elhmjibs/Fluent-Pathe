@@ -14,6 +14,7 @@ class AppContainer(context: Context) {
     val repository: FluentPathRepository = FluentPathRepository(database)
     val preferencesStore: PreferencesStore = PreferencesStore(appContext)
     val aiService: AiVocabularyService = AiVocabularyService(database.aiCacheDao())
+    val youTubeCaptionFetcher: YouTubeCaptionFetcher = YouTubeCaptionFetcher()
     val ttsController: TtsController = TtsController(appContext)
     val audioPlayer: AudioPlayerController = AudioPlayerController(appContext)
     val modelManager: ModelManager = ModelManager(appContext)
