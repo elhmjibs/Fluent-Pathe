@@ -212,8 +212,12 @@ object YouTubeCaptionParser {
         val timedSegs = segTexts.filter { it.first.isNotBlank() }
         // Need at least two genuinely offset segments, each mapping to a single word,
         // before claiming word-level timing (same honesty rule as SubtitleParser).
+        // YouTube ASR json3 omits tOffsetMs on the first segment of a cue (it starts
+        // exactly at the cue start, i.e. offset 0); every later segment must carry a
+        // real offset, otherwise this is not genuine word timing.
         if (timedSegs.size < 2) return emptyList()
-        if (timedSegs.any { it.second == null }) return emptyList()
+        if (timedSegs.drop(1).any { it.second == null }) return emptyList()
+        if (timedSegs.count { it.second != null } < 2) return emptyList()
 
         val words = mutableListOf<ParsedWordTiming>()
         for (i in timedSegs.indices) {
