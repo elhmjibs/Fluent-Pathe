@@ -7,12 +7,15 @@ package com.example.core.transcription
  * - whisper.cpp token_timestamps produces [ENGINE_TOKEN_DERIVED], never [FORCED_ALIGNMENT].
  * - [FORCED_ALIGNMENT] is reserved for genuine forced-alignment tools (e.g., WebVTT inline
  *   timestamps from an aligner, or a dedicated alignment model).
+ * - [CAPTION_TRACK_WORDS] is per-word timing supplied by a caption track itself
+ *   (e.g. YouTube ASR segment offsets) — real, but not forced alignment.
  * - [SENTENCE_ONLY] indicates real sentence/cue timestamps without reliable per-word boundaries.
  * - [UNTIMED] indicates plain text with no genuine media timestamps.
  */
 enum class TimingProvenance(val label: String, val badgeText: String) {
     ENGINE_TOKEN_DERIVED("Whisper token timing", "Word timing (Whisper tokens)"),
     FORCED_ALIGNMENT("Forced alignment", "Word timing (aligned)"),
+    CAPTION_TRACK_WORDS("Caption-track word timing", "Word timing (YouTube captions)"),
     SENTENCE_ONLY("Sentence timing only", "Sentence sync"),
     UNTIMED("Untimed text", "Untimed text");
 

@@ -430,6 +430,7 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 },
                                 onImportSubtitleUri = { uri -> viewModel.importSubtitlesForMaterial(context, matId, uri) },
                                 onAttachManualTranscript = { text -> viewModel.attachManualTranscript(matId, text) },
+                                onFetchYouTubeTranscript = { viewModel.fetchYouTubeTranscript(matId) },
                                 onStartLocalTranscription = viewModel::startLocalTranscription,
                                 onCancelLocalTranscription = viewModel::cancelLocalTranscription,
                                 onDismissTranscriptionProgress = viewModel::dismissTranscriptionProgress,
