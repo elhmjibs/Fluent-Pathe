@@ -74,7 +74,8 @@ fun VocabularyScreen(
     onSpeak: (String) -> Unit,
     onAddManualVocab: (VocabDraft, (SaveVocabResult) -> Unit) -> Unit,
     onUpdateDuplicate: (VocabEntity, VocabDraft) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    header: (@Composable () -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
@@ -124,6 +125,9 @@ fun VocabularyScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (header != null) {
+                item { header() }
+            }
             item {
                 Column {
                     Text("Vocabulary", style = MaterialTheme.typography.displayMedium)

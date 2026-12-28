@@ -20,6 +20,13 @@ import com.example.core.SubtitleParser
 import com.example.core.ThemeMode
 import com.example.core.TtsState
 import com.example.core.UserSettings
+import com.example.core.AudiobookEntry
+import com.example.core.DailyArticleLogic
+import com.example.core.GeminiClient
+import com.example.core.ReviewQueueLogic
+import com.example.core.SpeakChatLogic
+import com.example.core.SpeakMessage
+import com.example.core.VocabAudiobookLogic
 import com.example.core.YouTubeCaptionFetchResult
 import com.example.data.local.CollectionEntity
 import com.example.data.local.LearningMaterialEntity
@@ -127,7 +134,31 @@ sealed interface TranscriptStatusState {
     data class Error(val message: String, val showSettingsAction: Boolean = false) : TranscriptStatusState
 }
 
+data class DailyArticleUiState(
+    val isLoading: Boolean = false,
+    val materialId: Long? = null,
+    val title: String = "",
+    val topic: String = "",
+    val message: String = ""
+)
+
+data class AudiobookUiState(
+    val entries: List<AudiobookEntry> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false
+)
+
+data class SpeakChatUiState(
+    val messages: List<SpeakMessage> = listOf(
+        SpeakMessage(false, "Hello! I'm your speaking partner. What did you do today?")
+    ),
+    val isThinking: Boolean = false,
+    val lastTip: String = ""
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+    companion object { const val DAILY_REMINDER_LABEL = "Daily vocabulary" }
+
     private val app = application as FluentPathApp
     private val repository = app.container.repository
     private val prefsStore = app.container.preferencesStore
@@ -137,6 +168,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val ttsController = app.container.ttsController
     val audioPlayer = app.container.audioPlayer
     private val youTubeCaptionFetcher = app.container.youTubeCaptionFetcher
+    private val geminiClient = GeminiClient()
 
     val settings: StateFlow<UserSettings> = prefsStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
@@ -195,6 +227,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val modelStatuses: StateFlow<Map<String, ModelStatusInfo>> = modelManager.statuses
     val transcriptionProgressMap: StateFlow<Map<Long, TranscriptionProgress>> =
         transcriptionManager.progressByMaterial
+
+    private val _dailyArticleState = MutableStateFlow(DailyArticleUiState())
+    val dailyArticleState: StateFlow<DailyArticleUiState> = _dailyArticleState.asStateFlow()
+
+    private val _audiobookState = MutableStateFlow(AudiobookUiState())
+    val audiobookState: StateFlow<AudiobookUiState> = _audiobookState.asStateFlow()
+
+    private val _speakChatState = MutableStateFlow(SpeakChatUiState())
+    val speakChatState: StateFlow<SpeakChatUiState> = _speakChatState.asStateFlow()
 
     private val _availableStorageBytes = MutableStateFlow(0L)
     val availableStorageBytes: StateFlow<Long> = _availableStorageBytes.asStateFlow()
@@ -864,10 +905,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- FSRS Offline Review Engine ---
     fun startReviewSession(practiceAllIfNoneDue: Boolean = false) {
         viewModelScope.launch {
-            val due = repository.getDueVocabulary()
             val all = repository.getAllVocabularySnapshot()
+            val currentSettings = prefsStore.getCurrent()
+            val queueEntities = ReviewQueueLogic.selectQueue(
+                vocab = all.map { it.vocab },
+                dailyGoal = currentSettings.dailyReviewGoal,
+                newWordsPerDay = currentSettings.newWordsPerDay
+            )
+            val byId = all.associateBy { it.vocab.id }
+            val queued = queueEntities.mapNotNull { byId[it.id] }
             val sourcePool = when {
-                due.isNotEmpty() -> due.take(20)
+                queued.isNotEmpty() -> queued
                 practiceAllIfNoneDue && all.isNotEmpty() -> all.shuffled().take(15)
                 else -> emptyList()
             }
@@ -1058,6 +1106,180 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (sent) "Local vocabulary reminder sent!"
                 else "Enable notification permission or add a vocabulary word first."
             )
+        }
+    }
+
+    // ------------------------------------------------ vocabulary-first rebuild
+
+    fun ensureDailyArticle(forceNewTopic: String? = null) {
+        if (_dailyArticleState.value.isLoading) return
+        viewModelScope.launch {
+            _dailyArticleState.value = _dailyArticleState.value.copy(isLoading = true, message = "")
+            val dateKey = DailyArticleLogic.dateKey()
+            val existing = if (forceNewTopic == null) repository.findDailyArticle(dateKey) else null
+            if (existing != null) {
+                _dailyArticleState.value = DailyArticleUiState(
+                    materialId = existing.id,
+                    title = existing.title,
+                    topic = existing.category.removePrefix("Daily article · "),
+                    message = "Today's article is ready. Tap any word you don't know."
+                )
+                return@launch
+            }
+            val currentSettings = prefsStore.getCurrent()
+            val topic = forceNewTopic ?: DailyArticleLogic.topicForDay(currentSettings.articleTopics)
+            val focusWords = ReviewQueueLogic.weakWords(vocabulary.value.map { it.vocab }, limit = 6)
+                .map { it.term }
+            var message = ""
+            val article = if (currentSettings.geminiApiKey.isNotBlank()) {
+                when (val result = geminiClient.generate(
+                    currentSettings.geminiApiKey,
+                    DailyArticleLogic.articlePrompt(topic, currentSettings.englishLevel, focusWords)
+                )) {
+                    is GeminiClient.Result.Success ->
+                        DailyArticleLogic.parseArticleResponse(result.text, topic)
+                            ?: DailyArticleLogic.bundledForDay().also {
+                                message = "Gemini's article was unclear, so here is an offline article."
+                            }
+                    is GeminiClient.Result.Error -> DailyArticleLogic.bundledForDay().also {
+                        message = result.message + " Showing an offline article instead."
+                    }
+                }
+            } else {
+                message = "Offline article. Add a free Gemini key in Settings for a new AI article every day."
+                DailyArticleLogic.bundledForDay()
+            }
+            val saveKey = if (forceNewTopic == null) dateKey
+                else dateKey + "-" + System.currentTimeMillis()
+            val id = repository.saveDailyArticle(saveKey, article)
+            _dailyArticleState.value = DailyArticleUiState(
+                materialId = id,
+                title = article.title,
+                topic = article.topic,
+                message = message.ifBlank { "New article ready (${article.source}). Tap any word you don't know." }
+            )
+        }
+    }
+
+    fun startAudiobook() {
+        val vocab = vocabulary.value
+        if (vocab.isEmpty()) {
+            emitMessage("Save some words first, then listen to them here.")
+            return
+        }
+        val entries = VocabAudiobookLogic.buildQueue(
+            vocab = vocab.map { it.vocab },
+            examplesByVocabId = vocab.associate { it.vocab.id to it.examples.map { e -> e.sentence } }
+        )
+        _audiobookState.value = AudiobookUiState(entries = entries, currentIndex = 0, isPlaying = true)
+        playAudiobookFrom(0)
+    }
+
+    private fun playAudiobookFrom(index: Int) {
+        val entries = _audiobookState.value.entries
+        if (index !in entries.indices) return
+        _audiobookState.value = _audiobookState.value.copy(currentIndex = index, isPlaying = true)
+        ttsController.startSentencePlayback(entries.map { it.script }, index) { finished ->
+            val next = finished + 1
+            _audiobookState.value = if (next < entries.size) {
+                _audiobookState.value.copy(currentIndex = next, isPlaying = true)
+            } else {
+                _audiobookState.value.copy(isPlaying = false)
+            }
+        }
+    }
+
+    fun pauseAudiobook() {
+        ttsController.stop()
+        _audiobookState.value = _audiobookState.value.copy(isPlaying = false)
+    }
+
+    fun resumeAudiobook() {
+        val state = _audiobookState.value
+        if (state.entries.isEmpty()) startAudiobook()
+        else playAudiobookFrom(state.currentIndex.coerceAtLeast(0))
+    }
+
+    fun nextAudiobook() {
+        val state = _audiobookState.value
+        playAudiobookFrom(VocabAudiobookLogic.nextIndex(state.currentIndex, state.entries.size))
+    }
+
+    fun previousAudiobook() {
+        val state = _audiobookState.value
+        playAudiobookFrom(VocabAudiobookLogic.previousIndex(state.currentIndex, state.entries.size))
+    }
+
+    fun sendSpeakMessage(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank() || _speakChatState.value.isThinking) return
+        val history = _speakChatState.value.messages
+        _speakChatState.value = _speakChatState.value.copy(
+            messages = history + SpeakMessage(true, clean),
+            isThinking = true
+        )
+        viewModelScope.launch {
+            val currentSettings = prefsStore.getCurrent()
+            val focusWords = ReviewQueueLogic.weakWords(vocabulary.value.map { it.vocab }, limit = 6)
+                .map { it.term }
+            val reply = if (currentSettings.geminiApiKey.isNotBlank()) {
+                when (val result = geminiClient.generate(
+                    currentSettings.geminiApiKey,
+                    SpeakChatLogic.chatPrompt(history, clean, currentSettings.englishLevel, focusWords)
+                )) {
+                    is GeminiClient.Result.Success -> SpeakChatLogic.parseReply(result.text)
+                    is GeminiClient.Result.Error ->
+                        SpeakChatLogic.offlineReply(clean, history.size).copy(tip = result.message)
+                }
+            } else {
+                SpeakChatLogic.offlineReply(clean, history.size)
+            }
+            _speakChatState.value = _speakChatState.value.copy(
+                messages = _speakChatState.value.messages +
+                    SpeakMessage(false, reply.reply, reply.correction),
+                isThinking = false,
+                lastTip = reply.tip
+            )
+            ttsController.speakWord(reply.reply)
+        }
+    }
+
+    fun speakText(text: String) = ttsController.speakWord(text)
+
+    fun setGeminiApiKey(key: String) {
+        viewModelScope.launch {
+            prefsStore.setGeminiApiKey(key)
+            emitMessage(if (key.isBlank()) "Gemini key removed." else "Gemini key saved on this device.")
+        }
+    }
+
+    fun setNewWordsPerDay(count: Int) {
+        viewModelScope.launch { prefsStore.setNewWordsPerDay(count) }
+    }
+
+    fun setArticleTopics(topics: String) {
+        viewModelScope.launch { prefsStore.setArticleTopics(topics) }
+    }
+
+    fun setEnglishLevel(level: String) {
+        viewModelScope.launch { prefsStore.setEnglishLevel(level) }
+    }
+
+    /** One simple daily reminder at the time chosen in Settings. */
+    fun setNotificationTime(hour: Int, minute: Int) {
+        viewModelScope.launch {
+            prefsStore.setNotificationTime(hour, minute)
+            val existing = notificationSchedules.value.firstOrNull { it.label == DAILY_REMINDER_LABEL }
+            val id = if (existing != null) {
+                repository.updateNotificationSchedule(
+                    existing.copy(hour = hour, minute = minute, isEnabled = true)
+                )
+                existing.id
+            } else {
+                repository.addNotificationSchedule(DAILY_REMINDER_LABEL, hour, minute)
+            }
+            NotificationScheduler.scheduleReminder(app, id, hour, minute)
+            emitMessage("Daily vocabulary reminder set for %02d:%02d.".format(hour, minute))
         }
     }
 

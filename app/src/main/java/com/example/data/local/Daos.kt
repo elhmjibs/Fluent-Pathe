@@ -54,6 +54,9 @@ interface LearningMaterialDao {
     @Query("SELECT * FROM learning_materials WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): LearningMaterialEntity?
 
+    @Query("SELECT * FROM learning_materials WHERE sourceRef = :sourceRef LIMIT 1")
+    suspend fun getBySourceRef(sourceRef: String): LearningMaterialEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(material: LearningMaterialEntity): Long
 
