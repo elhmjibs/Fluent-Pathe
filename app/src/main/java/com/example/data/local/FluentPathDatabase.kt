@@ -148,8 +148,8 @@ abstract class FluentPathDatabase : RoomDatabase() {
                         lastReviewedAt INTEGER,
                         reviewCount INTEGER NOT NULL,
                         correctCount INTEGER NOT NULL,
-                        FOREIGN KEY(sourceMaterialId) REFERENCES learning_materials(id) ON DELETE SET_NULL,
-                        FOREIGN KEY(sourceCueId) REFERENCES subtitles(id) ON DELETE SET_NULL
+                        FOREIGN KEY(sourceMaterialId) REFERENCES learning_materials(id) ON DELETE SET NULL,
+                        FOREIGN KEY(sourceCueId) REFERENCES subtitles(id) ON DELETE SET NULL
                     )
                     """.trimIndent()
                 )

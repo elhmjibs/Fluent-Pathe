@@ -131,6 +131,16 @@ class Stage3MigrationTest {
                 arrayOf(table)
             ).use { cursor -> assertTrue("missing table $table", cursor.moveToFirst()) }
         }
+        rawDb.execSQL(
+            "INSERT INTO saved_sentences (text, translation, explanation, sourceLabel, " +
+                "timingProvenance, createdAt, reviewCount, correctCount) VALUES " +
+                "('I make progress every day.', '', '', 'Manual', 'MANUAL', 1000, 0, 0)"
+        )
+        rawDb.execSQL(
+            "INSERT INTO companion_memory (kind, content, sourceRef, confidence, " +
+                "userConfirmed, createdAt, updatedAt) VALUES " +
+                "('GOAL', 'Speak confidently', 'user', 1.0, 1, 1000, 1000)"
+        )
         rawDb.close()
         context.deleteDatabase(dbName)
     }
