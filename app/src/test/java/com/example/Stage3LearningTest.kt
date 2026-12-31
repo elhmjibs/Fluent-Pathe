@@ -167,7 +167,7 @@ class Stage3LearningTest {
         val state = FsrsCardState(
             stability = 8.0, reps = 5, successfulRecalls = 4, failedRecalls = 1,
             consecutiveSuccesses = 3, intervalDays = 8.0,
-            lastReviewAt = now - 12 * dayMs, nextReviewAt = now - 4 * dayMs,
+            lastReviewAt = now - 30 * dayMs, nextReviewAt = now - 22 * dayMs,
             status = LearningStatus.REVIEW
         )
         assertEquals(RetentionState.FORGOTTEN_RISK, RetentionStates.derive(state, 2, now))

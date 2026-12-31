@@ -123,8 +123,11 @@ object ExerciseGrader {
         for (start in 0..sentenceWords.size - termWords.size) {
             var matches = true
             for (offset in termWords.indices) {
-                val isLast = offset == termWords.lastIndex
-                val ok = if (isLast) {
+                // Inflection can land on the verb: first word of a phrasal verb
+                // ("breaks down") or the last word of a phrase ("makes progress"
+                // is handled by first-word inflection too).
+                val inflectable = offset == 0 || offset == termWords.lastIndex
+                val ok = if (inflectable) {
                     wordMatchesWithInflection(sentenceWords[start + offset], termWords[offset])
                 } else {
                     sentenceWords[start + offset] == termWords[offset]
@@ -203,8 +206,9 @@ object ExerciseSelector {
         return rotated.minWithOrNull(
             compareBy<T> { type ->
                 val s = stats[type] ?: ExerciseTypeStats()
-                // Untried/rare types first (bucket 0), then by weakness.
-                if (s.attempts < 2) 0.0 else 1.0 + (1.0 - s.accuracy)
+                // Untried/rare types first (bucket 0), then weakest accuracy
+                // first: among tried types, lower accuracy scores lower.
+                if (s.attempts < 2) 0.0 else 1.0 + s.accuracy
             }.thenBy { type -> (stats[type]?.attempts ?: 0) }
         ) ?: available.first()
     }
