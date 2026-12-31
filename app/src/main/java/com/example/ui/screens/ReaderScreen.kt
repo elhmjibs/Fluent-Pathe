@@ -83,7 +83,8 @@ fun ReaderScreen(
     onExtractVocabAi: (String) -> Unit,
     onSaveExtractedWord: (AiExtractedWord) -> Unit,
     onClearAiHelper: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSaveSentence: (sentence: String) -> Unit = {}
 ) {
     val sentences = remember(material?.extractedText) {
         SubtitleParser.splitIntoSentences(material?.extractedText.orEmpty())
@@ -305,6 +306,12 @@ fun ReaderScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                IconButton(onClick = { onSaveSentence(sentence) }) {
+                                    Icon(
+                                        Icons.Rounded.BookmarkAdd,
+                                        contentDescription = "Save this sentence for practice"
+                                    )
+                                }
                                 if (isActive && ttsState.isSpeaking) {
                                     Text(
                                         text = "Speaking",

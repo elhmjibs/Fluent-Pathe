@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -128,7 +129,8 @@ fun VideoPlayerScreen(
     syncOffsetMs: Int = 0,
     onSyncOffsetChange: (Int) -> Unit = {},
     onSaveProgress: (sentenceIndex: Int, total: Int, positionMs: Long) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSaveSentence: (com.example.data.local.SubtitleCueEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isAudioMode = material?.contentType?.equals("AUDIO", ignoreCase = true) == true
@@ -811,7 +813,16 @@ fun VideoPlayerScreen(
                                         color = if (isCurrent) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = { onSaveSentence(cue) }) {
+                                            Icon(
+                                                Icons.Rounded.BookmarkAdd,
+                                                contentDescription = "Save this sentence for practice"
+                                            )
+                                        }
                                         if (isCurrent && !cueHasRealWords && isTimed) {
                                             Text(
                                                 text = "Estimated word timing",

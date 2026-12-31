@@ -82,7 +82,8 @@ fun VocabDetailScreen(
     onClearAiHelper: () -> Unit,
     onUpdate: (VocabEntity, VocabDraft) -> Unit,
     onDelete: (Long) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    savedSentences: List<com.example.data.local.SavedSentenceEntity> = emptyList()
 ) {
     var showEditDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -252,6 +253,39 @@ fun VocabDetailScreen(
                 }
             }
 
+            // Collocations (Stage 3): natural word partners
+            val collocationStrings = details.collocations.sortedBy { it.orderIndex }.map { it.collocation }
+            if (collocationStrings.isNotEmpty()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Natural Partners (Collocations)", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                collocationStrings.forEach { collocation ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            collocation,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Examples
             if (exStrings.isNotEmpty()) {
                 item {
@@ -272,6 +306,41 @@ fun VocabDetailScreen(
                                     Text(ex, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                                     IconButton(onClick = { onSpeak(ex) }) {
                                         Icon(Icons.Rounded.VolumeUp, contentDescription = "Listen to example", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Saved sentences containing this word (Stage 3 sentence mining)
+            if (savedSentences.isNotEmpty()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Your Saved Sentences", style = MaterialTheme.typography.titleMedium)
+                            savedSentences.forEach { sentence ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(sentence.text, style = MaterialTheme.typography.bodyLarge)
+                                        Text(
+                                            sentence.sourceLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = { onSpeak(sentence.text) }) {
+                                        Icon(Icons.Rounded.VolumeUp, contentDescription = "Listen to saved sentence", modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }

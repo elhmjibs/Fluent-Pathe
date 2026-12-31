@@ -31,6 +31,13 @@ import com.example.core.transcription.TimingProvenance
 import com.example.data.local.SubtitleCueWithWords
 import com.example.data.local.SubtitleWordEntity
 import com.example.data.local.TranscriptionJobEntity
+import com.example.core.companion.CompanionMemoryLogic
+import com.example.data.local.CompanionMemoryEntity
+import com.example.data.local.CompanionProfileEntity
+import com.example.data.local.SavedSentenceEntity
+import com.example.data.local.SavedSentenceWithVocab
+import com.example.data.local.SentenceVocabEntity
+import com.example.data.local.VocabCollocationEntity
 
 sealed interface SaveVocabResult {
     data class Created(val id: Long) : SaveVocabResult
@@ -63,8 +70,14 @@ data class VocabDraft(
     val contextSentence: String = "",
     val synonyms: List<String> = emptyList(),
     val examples: List<String> = emptyList(),
+    val collocations: List<String> = emptyList(),
     val notes: String = ""
 )
+
+sealed interface SaveSentenceResult {
+    data class Created(val id: Long) : SaveSentenceResult
+    data class AlreadySaved(val existing: SavedSentenceEntity) : SaveSentenceResult
+}
 
 class FluentPathRepository(private val db: FluentPathDatabase) {
 
@@ -74,6 +87,9 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
     val reviewSessions: Flow<List<ReviewSessionEntity>> = db.reviewDao().observeSessions()
     val reviewEvents: Flow<List<ReviewEventEntity>> = db.reviewDao().observeAllEvents()
     val notificationSchedules: Flow<List<NotificationScheduleEntity>> = db.notificationScheduleDao().observeAll()
+    val savedSentences: Flow<List<SavedSentenceWithVocab>> = db.savedSentenceDao().observeAllWithVocab()
+    val companionProfile: Flow<CompanionProfileEntity?> = db.companionDao().observeProfile()
+    val companionMemories: Flow<List<CompanionMemoryEntity>> = db.companionDao().observeMemories()
 
     fun observeMaterial(id: Long): Flow<LearningMaterialEntity?> = db.learningMaterialDao().observeById(id)
     fun observeSubtitles(materialId: Long): Flow<List<SubtitleCueEntity>> = db.learningMaterialDao().observeSubtitles(materialId)
@@ -233,6 +249,7 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
         )
         val id = db.vocabDao().insert(entity)
         replaceSynonymsAndExamples(id, draft.synonyms, draft.examples)
+        replaceCollocations(id, draft.collocations)
         return SaveVocabResult.Created(id)
     }
 
@@ -272,6 +289,18 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
         if (draft.synonyms.isNotEmpty() || draft.examples.isNotEmpty()) {
             replaceSynonymsAndExamples(existing.id, draft.synonyms, draft.examples)
         }
+        if (draft.collocations.isNotEmpty()) {
+            replaceCollocations(existing.id, draft.collocations)
+        }
+    }
+
+    private suspend fun replaceCollocations(vocabId: Long, collocations: List<String>) {
+        val clean = collocations.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(6)
+        if (clean.isEmpty()) return
+        db.vocabDao().deleteCollocations(vocabId)
+        db.vocabDao().insertCollocations(
+            clean.mapIndexed { i, c -> VocabCollocationEntity(vocabId = vocabId, collocation = c, orderIndex = i) }
+        )
     }
 
     suspend fun incrementVocabEncounter(vocabId: Long) {
@@ -651,13 +680,23 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
         )
     }
 
+    /**
+     * Record one review. Stage 3: [gradedCorrect] is the deterministic grade of
+     * the learner's actual answer when the exercise is checkable (typed/MC/
+     * sentence creation); it — not the self-rating — decides wasCorrect/accuracy.
+     * Null keeps the legacy self-assessed behaviour for uncheckable cards.
+     */
     suspend fun recordReview(
         vocab: VocabEntity,
         sessionId: Long?,
         rating: ReviewRating,
         exerciseType: String,
         responseTimeMs: Long,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        gradedCorrect: Boolean? = null,
+        skill: String = "VOCAB",
+        itemRefType: String = "VOCAB",
+        itemRefId: Long? = null
     ): VocabEntity {
         val currentState = FsrsCardState(
             stability = vocab.stability,
@@ -698,11 +737,14 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
                 sessionId = sessionId,
                 rating = rating.value,
                 exerciseType = exerciseType,
-                wasCorrect = rating != ReviewRating.AGAIN,
+                wasCorrect = gradedCorrect ?: (rating != ReviewRating.AGAIN),
                 responseTimeMs = responseTimeMs,
                 intervalAfterDays = result.scheduledIntervalDays,
                 stabilityAfter = next.stability,
-                reviewedAt = nowMs
+                reviewedAt = nowMs,
+                skill = skill,
+                itemRefType = itemRefType,
+                itemRefId = itemRefId ?: vocab.id
             )
         )
         return updatedVocab
@@ -720,5 +762,151 @@ class FluentPathRepository(private val db: FluentPathDatabase) {
 
     suspend fun deleteNotificationSchedule(schedule: NotificationScheduleEntity) {
         db.notificationScheduleDao().delete(schedule)
+    }
+
+    // --- Stage 3: sentence mining ---
+
+    fun observeSavedSentencesForVocab(vocabId: Long): Flow<List<SavedSentenceEntity>> =
+        db.savedSentenceDao().observeForVocab(vocabId)
+
+    /**
+     * Save a mined sentence with its real source. Timing fields are stored
+     * exactly as supplied by the source cue (null when untimed/manual) —
+     * timestamps are never invented. Known vocabulary inside the sentence is
+     * linked automatically so it can be reviewed in context.
+     */
+    suspend fun saveSentence(
+        text: String,
+        sourceLabel: String = "Manual",
+        sourceMaterialId: Long? = null,
+        sourceCueId: Long? = null,
+        startMs: Long? = null,
+        endMs: Long? = null,
+        timingProvenance: String = "MANUAL",
+        translation: String = "",
+        explanation: String = ""
+    ): SaveSentenceResult {
+        val cleanText = text.trim()
+        require(cleanText.isNotEmpty()) { "Sentence text must not be blank" }
+        db.savedSentenceDao().findByText(cleanText)?.let {
+            return SaveSentenceResult.AlreadySaved(it)
+        }
+        val id = db.savedSentenceDao().insert(
+            SavedSentenceEntity(
+                text = cleanText,
+                translation = translation.trim(),
+                explanation = explanation.trim(),
+                sourceLabel = sourceLabel.ifBlank { "Manual" },
+                sourceMaterialId = sourceMaterialId,
+                sourceCueId = sourceCueId,
+                startMs = startMs,
+                endMs = endMs,
+                timingProvenance = timingProvenance
+            )
+        )
+        linkKnownVocabInSentence(id, cleanText)
+        return SaveSentenceResult.Created(id)
+    }
+
+    private suspend fun linkKnownVocabInSentence(sentenceId: Long, text: String) {
+        fun plain(s: String): String =
+            s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+        val normalizedText = " " + plain(text) + " "
+        val links = db.vocabDao().getAll()
+            .filter { vocab ->
+                val term = plain(vocab.term)
+                term.isNotBlank() && normalizedText.contains(" $term ")
+            }
+            .map { SentenceVocabEntity(sentenceId = sentenceId, vocabId = it.id) }
+        if (links.isNotEmpty()) db.savedSentenceDao().linkVocab(links)
+    }
+
+    suspend fun deleteSavedSentence(id: Long) {
+        db.savedSentenceDao().deleteById(id)
+    }
+
+    /** Record a graded saved-sentence exercise (completion/reconstruction/create-new). */
+    suspend fun recordSentenceReview(
+        sentence: SavedSentenceEntity,
+        vocab: VocabEntity?,
+        sessionId: Long?,
+        rating: ReviewRating,
+        exerciseType: String,
+        gradedCorrect: Boolean,
+        responseTimeMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        db.savedSentenceDao().recordSentenceReview(
+            id = sentence.id,
+            nowMs = nowMs,
+            correctDelta = if (gradedCorrect) 1 else 0
+        )
+        // The event log is vocab-keyed; when a linked word exists the result also
+        // feeds that word's FSRS schedule. Sentence-only practice still counts on
+        // the sentence itself (reviewCount/correctCount above).
+        if (vocab != null) {
+            recordReview(
+                vocab = vocab,
+                sessionId = sessionId,
+                rating = rating,
+                exerciseType = exerciseType,
+                responseTimeMs = responseTimeMs,
+                nowMs = nowMs,
+                gradedCorrect = gradedCorrect,
+                skill = "VOCAB",
+                itemRefType = "SENTENCE",
+                itemRefId = sentence.id
+            )
+        }
+    }
+
+    suspend fun getRecentReviewEvents(limit: Int = 300): List<ReviewEventEntity> =
+        db.reviewDao().getRecentEvents(limit)
+
+    // --- Stage 3 / Companion A: structured learning memory ---
+
+    /**
+     * Create the companion profile + seed memories from real settings, once.
+     * Existing profile/memories are never overwritten.
+     */
+    suspend fun ensureCompanionSeeded(
+        englishLevel: String,
+        articleTopics: String,
+        dailyReviewGoal: Int
+    ) {
+        if (db.companionDao().getProfile() == null) {
+            db.companionDao().upsertProfile(
+                CompanionMemoryLogic.seedProfile(englishLevel, articleTopics)
+            )
+        }
+        if (db.companionDao().getMemories().isEmpty()) {
+            CompanionMemoryLogic.seedMemoriesFromSettings(
+                englishLevel, articleTopics, dailyReviewGoal
+            ).forEach { db.companionDao().insertMemory(it) }
+        }
+    }
+
+    suspend fun updateCompanionProfile(profile: CompanionProfileEntity) {
+        db.companionDao().upsertProfile(
+            profile.copy(id = 1, updatedAt = System.currentTimeMillis())
+        )
+    }
+
+    suspend fun addCompanionMemory(kind: String, content: String): Long {
+        require(content.isNotBlank()) { "Memory content must not be blank" }
+        return db.companionDao().insertMemory(CompanionMemoryLogic.userMemory(kind, content))
+    }
+
+    suspend fun correctCompanionMemory(memory: CompanionMemoryEntity, newContent: String) {
+        require(newContent.isNotBlank()) { "Memory content must not be blank" }
+        db.companionDao().updateMemory(CompanionMemoryLogic.corrected(memory, newContent))
+    }
+
+    suspend fun deleteCompanionMemory(id: Long) {
+        db.companionDao().deleteMemory(id)
+    }
+
+    suspend fun deleteAllCompanionMemories() {
+        db.companionDao().deleteAllMemories()
     }
 }

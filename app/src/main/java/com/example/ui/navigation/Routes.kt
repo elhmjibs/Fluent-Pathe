@@ -24,6 +24,7 @@ object Routes {
     const val REVIEW = "review"
     const val PROGRESS = "progress"
     const val SETTINGS = "settings"
+    const val COMPANION_MEMORY = "companion_memory"
 
     const val READER = "reader/{materialId}"
     const val VIDEO_PLAYER = "video_player/{materialId}"

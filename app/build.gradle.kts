@@ -85,6 +85,12 @@ android {
   }
 }
 
+// Stage 3: export Room schema JSON (committed under app/schemas) so every
+// migration can be diffed and tested against the previous version.
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

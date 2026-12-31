@@ -43,6 +43,15 @@ import com.example.core.transcription.TranscriptionProgress
 import com.example.core.transcription.TranscriptionStage
 import com.example.data.local.SubtitleCueWithWords
 import com.example.data.local.TranscriptionJobEntity
+import com.example.core.learning.ExerciseGrader
+import com.example.core.learning.ExerciseSelector
+import com.example.core.learning.ExerciseTypeStats
+import com.example.core.learning.GradeResult
+import com.example.data.local.CompanionMemoryEntity
+import com.example.data.local.CompanionProfileEntity
+import com.example.data.local.SavedSentenceEntity
+import com.example.data.local.SavedSentenceWithVocab
+import com.example.data.repository.SaveSentenceResult
 import com.example.data.repository.AttachTranscriptResult
 import com.example.data.repository.SaveVocabResult
 import com.example.data.repository.VocabDraft
@@ -66,7 +75,11 @@ enum class ReviewExerciseType(val title: String, val instruction: String) {
     FILL_BLANK("Fill in the Blank", "Supply the missing vocabulary word inside this sentence."),
     SENTENCE_COMPLETION("Sentence Completion", "Choose the best word to complete the sentence."),
     LISTENING("Listening Recognition", "Listen to the spoken word and recall its meaning."),
-    CONTEXT_QUIZ("Context Question", "Pick the word that matches this definition in context.")
+    CONTEXT_QUIZ("Context Question", "Pick the word that matches this definition in context."),
+    // Stage 3 graded types
+    CONTEXT_RECOGNITION("Context Recognition", "Which sentence uses this word correctly?"),
+    SYNONYM_COLLOCATION("Synonym & Collocation", "Choose the synonym or natural word partner."),
+    SENTENCE_CREATION("Sentence Creation", "Write your own sentence using this word.")
 }
 
 data class ReviewCard(
@@ -74,7 +87,9 @@ data class ReviewCard(
     val exerciseType: ReviewExerciseType,
     val promptText: String,
     val choices: List<String> = emptyList(),
-    val correctChoiceIndex: Int = -1
+    val correctChoiceIndex: Int = -1,
+    /** Accepted typed answers for graded cards (term + synonyms). */
+    val acceptedAnswers: List<String> = emptyList()
 )
 
 data class ReviewSessionUiState(
@@ -85,6 +100,8 @@ data class ReviewSessionUiState(
     val isAnswerRevealed: Boolean = false,
     val selectedChoiceIndex: Int = -1,
     val typedGuess: String = "",
+    /** Stage 3: deterministic grade of the learner's actual answer, once revealed. */
+    val lastGrade: GradeResult? = null,
     val cardShownAtMs: Long = 0L,
     val totalAnswered: Int = 0,
     val correctCount: Int = 0,
@@ -191,6 +208,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val notificationSchedules: StateFlow<List<NotificationScheduleEntity>> = repository.notificationSchedules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val savedSentences: StateFlow<List<SavedSentenceWithVocab>> = repository.savedSentences
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val companionProfile: StateFlow<CompanionProfileEntity?> = repository.companionProfile
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val companionMemories: StateFlow<List<CompanionMemoryEntity>> = repository.companionMemories
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val analytics: StateFlow<LearningAnalytics> = combine(
         vocabulary,
         reviewEvents,
@@ -243,6 +269,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             repository.ensureSeededIfFirstLaunch()
+            // Companion A: seed profile/memory once, from real settings only.
+            val current = prefsStore.getCurrent()
+            repository.ensureCompanionSeeded(
+                englishLevel = current.englishLevel,
+                articleTopics = current.articleTopics,
+                dailyReviewGoal = current.dailyReviewGoal
+            )
             NotificationScheduler.rescheduleAll(app)
             refreshStorageStats()
             modelManager.cleanTempPartialFiles()
@@ -924,7 +957,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val sessionId = repository.startReviewSession()
-            val cards = buildReviewCards(sourcePool, all)
+            val recentEvents = repository.getRecentReviewEvents()
+            val stats = ExerciseSelector.statsFromEvents(
+                recentEvents.map { Triple(it.exerciseType, it.wasCorrect, it.reviewedAt) }
+            )
+            val cards = buildReviewCards(sourcePool, all, stats)
             _reviewState.value = ReviewSessionUiState(
                 isActive = true,
                 sessionId = sessionId,
@@ -936,18 +973,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun buildReviewCards(targets: List<VocabWithDetails>, allPool: List<VocabWithDetails>): List<ReviewCard> {
+    private fun buildReviewCards(
+        targets: List<VocabWithDetails>,
+        allPool: List<VocabWithDetails>,
+        stats: Map<String, ExerciseTypeStats> = emptyMap()
+    ): List<ReviewCard> {
         val types = ReviewExerciseType.entries
         return targets.mapIndexed { idx, item ->
-            val preferredType = types[idx % types.size]
+            // Stage 3: adaptive selection — weakest/least-tried exercise types
+            // first, based on graded history, instead of fixed rotation.
+            val preferredType = ExerciseSelector.chooseType(
+                available = types,
+                stats = types.associateWith { stats[it.name] ?: ExerciseTypeStats() },
+                cardIndex = idx
+            )
+            val hasSentence = item.examples.isNotEmpty() || item.vocab.contextSentence.isNotBlank()
             val actualType = when {
                 preferredType == ReviewExerciseType.AR_TO_EN && item.vocab.arabicTranslation.isBlank() ->
                     ReviewExerciseType.EN_TO_MEANING
                 (preferredType == ReviewExerciseType.FILL_BLANK || preferredType == ReviewExerciseType.SENTENCE_COMPLETION) &&
-                    item.examples.isEmpty() && item.vocab.contextSentence.isBlank() ->
+                    !hasSentence ->
                     ReviewExerciseType.EN_TO_MEANING
                 (preferredType == ReviewExerciseType.CONTEXT_QUIZ || preferredType == ReviewExerciseType.SENTENCE_COMPLETION) &&
                     allPool.size < 3 ->
+                    ReviewExerciseType.EN_TO_MEANING
+                preferredType == ReviewExerciseType.CONTEXT_RECOGNITION &&
+                    (!hasSentence || allPool.count { it.vocab.id != item.vocab.id && it.examples.isNotEmpty() } < 2) ->
+                    ReviewExerciseType.EN_TO_MEANING
+                preferredType == ReviewExerciseType.SYNONYM_COLLOCATION &&
+                    (item.synonyms.isEmpty() && item.collocations.isEmpty() || allPool.size < 3) ->
                     ReviewExerciseType.EN_TO_MEANING
                 else -> preferredType
             }
@@ -964,26 +1018,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .take(3)
                 .map { it.vocab.term }
 
+            val accepted = listOf(item.vocab.term) + item.synonyms.map { it.synonym }
             when (actualType) {
-                ReviewExerciseType.EN_TO_MEANING -> ReviewCard(item, actualType, item.vocab.term)
-                ReviewExerciseType.AR_TO_EN -> ReviewCard(item, actualType, item.vocab.arabicTranslation)
-                ReviewExerciseType.FILL_BLANK -> ReviewCard(item, actualType, blanked.ifBlank { item.vocab.englishDefinition })
+                ReviewExerciseType.EN_TO_MEANING ->
+                    ReviewCard(item, actualType, item.vocab.term, acceptedAnswers = accepted)
+                ReviewExerciseType.AR_TO_EN ->
+                    ReviewCard(item, actualType, item.vocab.arabicTranslation, acceptedAnswers = accepted)
+                ReviewExerciseType.FILL_BLANK ->
+                    ReviewCard(item, actualType, blanked.ifBlank { item.vocab.englishDefinition }, acceptedAnswers = accepted)
                 ReviewExerciseType.SENTENCE_COMPLETION -> {
                     val options = (distractors + item.vocab.term).shuffled()
-                    ReviewCard(item, actualType, blanked, options, options.indexOf(item.vocab.term))
+                    ReviewCard(item, actualType, blanked, options, options.indexOf(item.vocab.term), accepted)
                 }
-                ReviewExerciseType.LISTENING -> ReviewCard(item, actualType, "Listen carefully and recall the word and meaning.")
+                ReviewExerciseType.LISTENING ->
+                    ReviewCard(item, actualType, "Listen carefully and recall the word and meaning.", acceptedAnswers = accepted)
                 ReviewExerciseType.CONTEXT_QUIZ -> {
                     val options = (distractors + item.vocab.term).shuffled()
                     val prompt = item.vocab.englishDefinition.ifBlank { blanked }
-                    ReviewCard(item, actualType, prompt, options, options.indexOf(item.vocab.term))
+                    ReviewCard(item, actualType, prompt, options, options.indexOf(item.vocab.term), accepted)
                 }
+                ReviewExerciseType.CONTEXT_RECOGNITION -> {
+                    val correctSentence = sentenceSource
+                    val wrongSentences = allPool
+                        .filter { it.vocab.id != item.vocab.id }
+                        .flatMap { it.examples.map { ex -> ex.sentence } }
+                        .filter { !ExerciseGrader.sentenceUsesTerm(it, item.vocab.term) }
+                        .shuffled().take(3)
+                    val options = (wrongSentences + correctSentence).shuffled()
+                    ReviewCard(
+                        item, actualType,
+                        "Which sentence uses \"${item.vocab.term}\" correctly?",
+                        options, options.indexOf(correctSentence), accepted
+                    )
+                }
+                ReviewExerciseType.SYNONYM_COLLOCATION -> {
+                    val correctOption = item.collocations.firstOrNull()?.collocation
+                        ?: item.synonyms.firstOrNull()?.synonym
+                        ?: item.vocab.term
+                    val options = (distractors + correctOption).distinct().shuffled()
+                    ReviewCard(
+                        item, actualType,
+                        "Which is a synonym or natural partner of \"${item.vocab.term}\"?",
+                        options, options.indexOf(correctOption), accepted
+                    )
+                }
+                ReviewExerciseType.SENTENCE_CREATION ->
+                    ReviewCard(
+                        item, actualType,
+                        "Write your own sentence using \"${item.vocab.term}\" (${item.vocab.englishDefinition}).",
+                        acceptedAnswers = accepted
+                    )
             }
         }
     }
 
     fun selectReviewChoice(index: Int) {
-        _reviewState.value = _reviewState.value.copy(selectedChoiceIndex = index, isAnswerRevealed = true)
+        val state = _reviewState.value
+        val card = state.cards.getOrNull(state.currentIndex)
+        val responseMs = (System.currentTimeMillis() - state.cardShownAtMs).coerceAtLeast(300L)
+        val grade = card?.let {
+            ExerciseGrader.gradeChoice(index, it.correctChoiceIndex, responseMs)
+        }
+        _reviewState.value = state.copy(
+            selectedChoiceIndex = index,
+            isAnswerRevealed = true,
+            lastGrade = grade
+        )
     }
 
     fun updateReviewGuess(guess: String) {
@@ -991,7 +1091,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun revealReviewAnswer() {
-        _reviewState.value = _reviewState.value.copy(isAnswerRevealed = true)
+        val state = _reviewState.value
+        val card = state.cards.getOrNull(state.currentIndex)
+        val responseMs = (System.currentTimeMillis() - state.cardShownAtMs).coerceAtLeast(300L)
+        // Stage 3: grade the typed answer when there is one. Cards with no typed
+        // answer (pure recall) stay self-assessed — lastGrade remains null.
+        val grade = when {
+            card == null -> null
+            card.exerciseType == ReviewExerciseType.SENTENCE_CREATION ->
+                ExerciseGrader.gradeSentenceCreation(state.typedGuess, card.vocabDetails.vocab.term)
+            state.typedGuess.isNotBlank() && card.acceptedAnswers.isNotEmpty() ->
+                ExerciseGrader.gradeTyped(state.typedGuess, card.acceptedAnswers, responseMs)
+            else -> null
+        }
+        _reviewState.value = state.copy(isAnswerRevealed = true, lastGrade = grade)
     }
 
     fun submitReviewRating(rating: ReviewRating) {
@@ -1005,11 +1118,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 sessionId = state.sessionId,
                 rating = rating,
                 exerciseType = card.exerciseType.name,
-                responseTimeMs = responseMs
+                responseTimeMs = responseMs,
+                gradedCorrect = state.lastGrade?.correct,
+                skill = "VOCAB",
+                itemRefType = "VOCAB",
+                itemRefId = card.vocabDetails.vocab.id
             )
 
             val newTotal = state.totalAnswered + 1
-            val newCorrect = state.correctCount + if (rating != ReviewRating.AGAIN) 1 else 0
+            // Honest accuracy: graded result when available, else self-rating.
+            val wasCorrect = state.lastGrade?.correct ?: (rating != ReviewRating.AGAIN)
+            val newCorrect = state.correctCount + if (wasCorrect) 1 else 0
             val times = state.responseTimesMs + responseMs
             val nextIdx = state.currentIndex + 1
 
@@ -1030,6 +1149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isAnswerRevealed = false,
                     selectedChoiceIndex = -1,
                     typedGuess = "",
+                    lastGrade = null,
                     cardShownAtMs = System.currentTimeMillis(),
                     totalAnswered = newTotal,
                     correctCount = newCorrect,
@@ -1041,6 +1161,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exitReviewSession() {
         _reviewState.value = ReviewSessionUiState()
+    }
+
+    // --- Stage 3: sentence mining ---
+    fun saveSentence(
+        text: String,
+        sourceLabel: String = "Manual",
+        sourceMaterialId: Long? = null,
+        sourceCueId: Long? = null,
+        startMs: Long? = null,
+        endMs: Long? = null,
+        timingProvenance: String = "MANUAL"
+    ) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            when (repository.saveSentence(
+                text = text,
+                sourceLabel = sourceLabel,
+                sourceMaterialId = sourceMaterialId,
+                sourceCueId = sourceCueId,
+                startMs = startMs,
+                endMs = endMs,
+                timingProvenance = timingProvenance
+            )) {
+                is SaveSentenceResult.Created -> emitMessage("Sentence saved for practice.")
+                is SaveSentenceResult.AlreadySaved -> emitMessage("That sentence is already saved.")
+            }
+        }
+    }
+
+    fun deleteSavedSentence(id: Long) {
+        viewModelScope.launch {
+            repository.deleteSavedSentence(id)
+            emitMessage("Saved sentence deleted.")
+        }
+    }
+
+    fun observeSavedSentencesForVocab(vocabId: Long): Flow<List<SavedSentenceEntity>> =
+        repository.observeSavedSentencesForVocab(vocabId)
+
+    /**
+     * Graded saved-sentence practice from the Words tab: completion (type the
+     * missing linked word) or reconstruction (type the sentence from shuffled
+     * words). Result feeds the sentence counters and, when a word is linked,
+     * that word's FSRS schedule.
+     */
+    fun submitSavedSentencePractice(
+        sentenceWithVocab: SavedSentenceWithVocab,
+        exerciseType: String,
+        gradedCorrect: Boolean,
+        responseTimeMs: Long
+    ) {
+        viewModelScope.launch {
+            val linkedVocab = sentenceWithVocab.vocab.firstOrNull()
+            repository.recordSentenceReview(
+                sentence = sentenceWithVocab.sentence,
+                vocab = linkedVocab,
+                sessionId = null,
+                rating = if (gradedCorrect) ReviewRating.GOOD else ReviewRating.AGAIN,
+                exerciseType = exerciseType,
+                gradedCorrect = gradedCorrect,
+                responseTimeMs = responseTimeMs
+            )
+        }
+    }
+
+    // --- Stage 3 / Companion A: memory the learner controls ---
+    fun addCompanionMemory(kind: String, content: String) {
+        if (content.isBlank()) return
+        viewModelScope.launch {
+            repository.addCompanionMemory(kind, content)
+            emitMessage("Memory saved.")
+        }
+    }
+
+    fun correctCompanionMemory(memory: CompanionMemoryEntity, newContent: String) {
+        if (newContent.isBlank()) return
+        viewModelScope.launch {
+            repository.correctCompanionMemory(memory, newContent)
+            emitMessage("Memory corrected.")
+        }
+    }
+
+    fun deleteCompanionMemory(id: Long) {
+        viewModelScope.launch {
+            repository.deleteCompanionMemory(id)
+            emitMessage("Memory deleted.")
+        }
+    }
+
+    fun deleteAllCompanionMemories() {
+        viewModelScope.launch {
+            repository.deleteAllCompanionMemories()
+            emitMessage("All companion memories deleted.")
+        }
+    }
+
+    fun updateCompanionProfile(profile: CompanionProfileEntity) {
+        viewModelScope.launch { repository.updateCompanionProfile(profile) }
     }
 
     // --- Settings & Notifications ---
