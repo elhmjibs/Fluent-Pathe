@@ -64,6 +64,7 @@ import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.ReviewScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VideoPlayerScreen
+import com.example.ui.screens.CompanionMemoryScreen
 import com.example.ui.screens.VocabDetailScreen
 import com.example.ui.screens.VocabularyScreen
 import com.example.ui.theme.FluentPathTheme
@@ -163,6 +164,9 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
     val modelStatuses by viewModel.modelStatuses.collectAsStateWithLifecycle()
     val transcriptionProgressMap by viewModel.transcriptionProgressMap.collectAsStateWithLifecycle()
     val availableStorageBytes by viewModel.availableStorageBytes.collectAsStateWithLifecycle()
+    val savedSentences by viewModel.savedSentences.collectAsStateWithLifecycle()
+    val companionProfile by viewModel.companionProfile.collectAsStateWithLifecycle()
+    val companionMemories by viewModel.companionMemories.collectAsStateWithLifecycle()
     val resumeMediaHolder = remember { object { var action: () -> Unit = {} } }
 
     val savedWordSet = remember(vocabulary) {
@@ -359,6 +363,10 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onUpdateDuplicate = { existing, draft ->
                                     viewModel.updateVocab(existing, draft, preserveHistory = true)
                                 },
+                                savedSentences = savedSentences,
+                                onDeleteSavedSentence = viewModel::deleteSavedSentence,
+                                onAddManualSentence = { text -> viewModel.saveSentence(text) },
+                                onSavedSentencePractice = viewModel::submitSavedSentencePractice,
                                 header = {
                                     WordsHeader(
                                         dueCount = analytics.dueWords,
@@ -439,7 +447,21 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onTtsVoiceChange = viewModel::setTtsVoiceName,
                                 onAiVoiceEnabledChange = viewModel::setAiVoiceEnabled,
                                 onAiVoiceNameChange = viewModel::setAiVoiceName,
-                                onTranscriptSyncOffsetChange = viewModel::setTranscriptSyncOffsetMs
+                                onTranscriptSyncOffsetChange = viewModel::setTranscriptSyncOffsetMs,
+                                onOpenMemory = { navController.navigate(Routes.COMPANION_MEMORY) }
+                            )
+                        }
+
+                        composable(Routes.COMPANION_MEMORY) {
+                            CompanionMemoryScreen(
+                                profile = companionProfile,
+                                memories = companionMemories,
+                                onAddMemory = viewModel::addCompanionMemory,
+                                onCorrectMemory = viewModel::correctCompanionMemory,
+                                onDeleteMemory = viewModel::deleteCompanionMemory,
+                                onDeleteAllMemories = viewModel::deleteAllCompanionMemories,
+                                onUpdateProfile = viewModel::updateCompanionProfile,
+                                onBack = { navController.popBackStack() }
                             )
                         }
 
@@ -471,7 +493,15 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                     viewModel.saveExtractedWord(w, mat?.title ?: "Reader", matId)
                                 },
                                 onClearAiHelper = viewModel::clearAiHelper,
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                onSaveSentence = { sentence ->
+                                    viewModel.saveSentence(
+                                        text = sentence,
+                                        sourceLabel = mat?.title ?: "Reader",
+                                        sourceMaterialId = matId,
+                                        timingProvenance = "MANUAL"
+                                    )
+                                }
                             )
                         }
 
@@ -512,7 +542,21 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onSaveProgress = { idx, total, posMs ->
                                     viewModel.saveReadingProgress(matId, idx, total, posMs)
                                 },
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                onSaveSentence = { cue ->
+                                    // Keep the cue's real timing/provenance exactly;
+                                    // untimed cues save with no timestamps.
+                                    val timed = cue.timingSource != "UNTIMED" && cue.startMs >= 0
+                                    viewModel.saveSentence(
+                                        text = cue.text,
+                                        sourceLabel = mat?.title ?: "Video",
+                                        sourceMaterialId = matId,
+                                        sourceCueId = cue.id.takeIf { it != 0L },
+                                        startMs = if (timed) cue.startMs else null,
+                                        endMs = if (timed) cue.endMs else null,
+                                        timingProvenance = cue.timingProvenance
+                                    )
+                                }
                             )
                         }
 
@@ -523,6 +567,7 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                             val vocabId = entry.arguments?.getLong("vocabId") ?: 0L
                             val details by viewModel.observeVocabDetail(vocabId).collectAsStateWithLifecycle(initialValue = null)
                             val history by viewModel.observeVocabHistory(vocabId).collectAsStateWithLifecycle(initialValue = emptyList())
+                            val wordSentences by viewModel.observeSavedSentencesForVocab(vocabId).collectAsStateWithLifecycle(initialValue = emptyList())
                             VocabDetailScreen(
                                 details = details,
                                 history = history,
@@ -534,7 +579,8 @@ private fun FluentPathRoot(viewModel: MainViewModel) {
                                 onClearAiHelper = viewModel::clearAiHelper,
                                 onUpdate = { existing, draft -> viewModel.updateVocab(existing, draft, preserveHistory = true) },
                                 onDelete = viewModel::deleteVocab,
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                savedSentences = wordSentences
                             )
                         }
                     }

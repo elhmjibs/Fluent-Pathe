@@ -82,8 +82,10 @@ object FsrsScheduler {
     fun schedule(
         current: FsrsCardState,
         rating: ReviewRating,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        desiredRetention: Double = REQUEST_RETENTION
     ): FsrsScheduleResult {
+        val retention = desiredRetention.coerceIn(0.7, 0.97)
         val elapsedDays = current.lastReviewAt?.let {
             max(0.0, (nowMs - it).toDouble() / DAY_MS)
         } ?: 0.0
@@ -123,20 +125,30 @@ object FsrsScheduler {
             } else {
                 val hardPenalty = if (rating == ReviewRating.HARD) w[15] else 1.0
                 val easyBonus = if (rating == ReviewRating.EASY) w[16] else 1.0
-                val growth = exp(w[8]) *
+                val rawGrowth = exp(w[8]) *
                     (11.0 - nextDifficulty) *
                     current.stability.pow(-w[9]) *
                     (exp(w[10] * (1.0 - r)) - 1.0) *
                     hardPenalty *
                     easyBonus + 1.0
-                max(current.stability * if (rating == ReviewRating.HARD) 1.05 else 1.2, current.stability * growth)
+                // Stage 3: the old non-standard floors (guaranteed 1.05x/1.2x growth)
+                // let rapid same-day reviews inflate intervals. Growth is now the
+                // FSRS formula itself, with a same-day cap so cramming one afternoon
+                // cannot fake long-term stability.
+                val growth = if (elapsedDays < 1.0) {
+                    min(rawGrowth, if (rating == ReviewRating.HARD) 1.1 else 1.25)
+                } else {
+                    rawGrowth
+                }
+                current.stability * growth
             }
 
             scheduledDays = when (rating) {
                 ReviewRating.AGAIN -> 10.0 / 1440.0
-                ReviewRating.HARD -> max(1.0, nextStability * 0.85)
-                ReviewRating.GOOD -> max(1.0, nextInterval(nextStability))
-                ReviewRating.EASY -> max(2.0, nextInterval(nextStability) * 1.3)
+                // Hard now also follows the retention target (shorter than Good).
+                ReviewRating.HARD -> max(1.0, nextInterval(nextStability, retention) * 0.85)
+                ReviewRating.GOOD -> max(1.0, nextInterval(nextStability, retention))
+                ReviewRating.EASY -> max(2.0, nextInterval(nextStability, retention) * 1.3)
             }
         }
 
@@ -189,9 +201,13 @@ object FsrsScheduler {
         )
     }
 
-    fun previewIntervals(current: FsrsCardState, nowMs: Long = System.currentTimeMillis()): Map<ReviewRating, String> =
+    fun previewIntervals(
+        current: FsrsCardState,
+        nowMs: Long = System.currentTimeMillis(),
+        desiredRetention: Double = REQUEST_RETENTION
+    ): Map<ReviewRating, String> =
         ReviewRating.entries.associateWith { rating ->
-            schedule(current, rating, nowMs).intervalLabel
+            schedule(current, rating, nowMs, desiredRetention).intervalLabel
         }
 
     fun isStrong(state: FsrsCardState): Boolean =
@@ -202,8 +218,8 @@ object FsrsScheduler {
 
     private fun clampDifficulty(d: Double): Double = d.coerceIn(1.0, 10.0)
 
-    private fun nextInterval(stability: Double): Double {
-        return stability / FACTOR * (REQUEST_RETENTION.pow(1.0 / DECAY) - 1.0)
+    private fun nextInterval(stability: Double, desiredRetention: Double = REQUEST_RETENTION): Double {
+        return stability / FACTOR * (desiredRetention.coerceIn(0.7, 0.97).pow(1.0 / DECAY) - 1.0)
     }
 
     fun formatInterval(days: Double, isAgain: Boolean = false): String {

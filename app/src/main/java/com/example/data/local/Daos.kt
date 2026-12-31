@@ -16,7 +16,23 @@ data class VocabWithDetails(
     @Relation(parentColumn = "id", entityColumn = "vocabId")
     val examples: List<VocabExampleEntity> = emptyList(),
     @Relation(parentColumn = "id", entityColumn = "vocabId")
-    val synonyms: List<VocabSynonymEntity> = emptyList()
+    val synonyms: List<VocabSynonymEntity> = emptyList(),
+    @Relation(parentColumn = "id", entityColumn = "vocabId")
+    val collocations: List<VocabCollocationEntity> = emptyList()
+)
+
+data class SavedSentenceWithVocab(
+    @Embedded val sentence: SavedSentenceEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "id",
+        associateBy = androidx.room.Junction(
+            value = SentenceVocabEntity::class,
+            parentColumn = "sentenceId",
+            entityColumn = "vocabId"
+        )
+    )
+    val vocab: List<VocabEntity> = emptyList()
 )
 
 data class SubtitleCueWithWords(
@@ -164,6 +180,89 @@ interface VocabDao {
 
     @Query("SELECT * FROM vocab_examples")
     fun observeAllExamples(): Flow<List<VocabExampleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCollocations(collocations: List<VocabCollocationEntity>)
+
+    @Query("DELETE FROM vocab_collocations WHERE vocabId = :vocabId")
+    suspend fun deleteCollocations(vocabId: Long)
+
+    @Query("SELECT * FROM vocab_collocations WHERE vocabId = :vocabId ORDER BY orderIndex ASC")
+    suspend fun getCollocations(vocabId: Long): List<VocabCollocationEntity>
+}
+
+@Dao
+interface SavedSentenceDao {
+    @Transaction
+    @Query("SELECT * FROM saved_sentences ORDER BY createdAt DESC")
+    fun observeAllWithVocab(): Flow<List<SavedSentenceWithVocab>>
+
+    @Query("SELECT * FROM saved_sentences ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<SavedSentenceEntity>>
+
+    @Query("SELECT * FROM saved_sentences WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): SavedSentenceEntity?
+
+    @Query("SELECT * FROM saved_sentences WHERE LOWER(TRIM(text)) = LOWER(TRIM(:text)) LIMIT 1")
+    suspend fun findByText(text: String): SavedSentenceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(sentence: SavedSentenceEntity): Long
+
+    @Update
+    suspend fun update(sentence: SavedSentenceEntity)
+
+    @Query("DELETE FROM saved_sentences WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun linkVocab(links: List<SentenceVocabEntity>)
+
+    @Query("SELECT vocabId FROM sentence_vocab WHERE sentenceId = :sentenceId")
+    suspend fun getLinkedVocabIds(sentenceId: Long): List<Long>
+
+    @Transaction
+    @Query(
+        "SELECT s.* FROM saved_sentences s INNER JOIN sentence_vocab sv ON sv.sentenceId = s.id " +
+            "WHERE sv.vocabId = :vocabId ORDER BY s.createdAt DESC"
+    )
+    fun observeForVocab(vocabId: Long): Flow<List<SavedSentenceEntity>>
+
+    @Query(
+        "UPDATE saved_sentences SET lastReviewedAt = :nowMs, reviewCount = reviewCount + 1, " +
+            "correctCount = correctCount + :correctDelta WHERE id = :id"
+    )
+    suspend fun recordSentenceReview(id: Long, nowMs: Long, correctDelta: Int)
+}
+
+@Dao
+interface CompanionDao {
+    @Query("SELECT * FROM companion_profile WHERE id = 1 LIMIT 1")
+    fun observeProfile(): Flow<CompanionProfileEntity?>
+
+    @Query("SELECT * FROM companion_profile WHERE id = 1 LIMIT 1")
+    suspend fun getProfile(): CompanionProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProfile(profile: CompanionProfileEntity)
+
+    @Query("SELECT * FROM companion_memory ORDER BY updatedAt DESC")
+    fun observeMemories(): Flow<List<CompanionMemoryEntity>>
+
+    @Query("SELECT * FROM companion_memory ORDER BY updatedAt DESC")
+    suspend fun getMemories(): List<CompanionMemoryEntity>
+
+    @Insert
+    suspend fun insertMemory(memory: CompanionMemoryEntity): Long
+
+    @Update
+    suspend fun updateMemory(memory: CompanionMemoryEntity)
+
+    @Query("DELETE FROM companion_memory WHERE id = :id")
+    suspend fun deleteMemory(id: Long)
+
+    @Query("DELETE FROM companion_memory")
+    suspend fun deleteAllMemories()
 }
 
 @Dao
@@ -188,6 +287,10 @@ interface ReviewDao {
 
     @Query("SELECT COUNT(*) FROM review_events WHERE reviewedAt >= :startOfDayMs")
     fun observeTodayCount(startOfDayMs: Long): Flow<Int>
+
+    /** Recent graded results per exercise type, for adaptive exercise selection. */
+    @Query("SELECT * FROM review_events ORDER BY reviewedAt DESC LIMIT :limit")
+    suspend fun getRecentEvents(limit: Int): List<ReviewEventEntity>
 }
 
 @Dao

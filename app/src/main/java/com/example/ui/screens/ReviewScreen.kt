@@ -222,15 +222,27 @@ fun ReviewScreen(
                             }
                         }
 
-                        // Optional typed input for Fill Blank / AR->EN
+                        // Typed input for graded cards (Stage 3): the answer is
+                        // checked, not just self-assessed.
                         if (!sessionState.isAnswerRevealed &&
-                            (card.exerciseType == ReviewExerciseType.FILL_BLANK || card.exerciseType == ReviewExerciseType.AR_TO_EN)
+                            card.exerciseType in setOf(
+                                ReviewExerciseType.FILL_BLANK,
+                                ReviewExerciseType.AR_TO_EN,
+                                ReviewExerciseType.LISTENING,
+                                ReviewExerciseType.SENTENCE_CREATION
+                            )
                         ) {
                             OutlinedTextField(
                                 value = sessionState.typedGuess,
                                 onValueChange = onUpdateGuess,
-                                label = { Text("Type your recall (optional)") },
-                                singleLine = true,
+                                label = {
+                                    Text(
+                                        if (card.exerciseType == ReviewExerciseType.SENTENCE_CREATION)
+                                            "Write your sentence"
+                                        else "Type your answer — it will be checked"
+                                    )
+                                },
+                                singleLine = card.exerciseType != ReviewExerciseType.SENTENCE_CREATION,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -273,6 +285,25 @@ fun ReviewScreen(
                             }
                         }
 
+                        // Stage 3 graded feedback
+                        if (sessionState.isAnswerRevealed && sessionState.lastGrade != null) {
+                            val grade = sessionState.lastGrade
+                            Surface(
+                                color = if (grade.correct) StatusMastered.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = grade.feedback +
+                                        " Suggested: ${grade.suggestedRating.label} (you can choose another).",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+
                         // Answer Reveal Panel
                         if (sessionState.isAnswerRevealed) {
                             Surface(
@@ -311,6 +342,14 @@ fun ReviewScreen(
                                         Text(
                                             "\"${ex.sentence}\"",
                                             style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (card.vocabDetails.collocations.isNotEmpty()) {
+                                        Text(
+                                            "Natural partners: " +
+                                                card.vocabDetails.collocations.joinToString(", ") { it.collocation },
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }

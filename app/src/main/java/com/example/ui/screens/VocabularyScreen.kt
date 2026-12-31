@@ -75,7 +75,11 @@ fun VocabularyScreen(
     onAddManualVocab: (VocabDraft, (SaveVocabResult) -> Unit) -> Unit,
     onUpdateDuplicate: (VocabEntity, VocabDraft) -> Unit,
     modifier: Modifier = Modifier,
-    header: (@Composable () -> Unit)? = null
+    header: (@Composable () -> Unit)? = null,
+    savedSentences: List<com.example.data.local.SavedSentenceWithVocab> = emptyList(),
+    onDeleteSavedSentence: (Long) -> Unit = {},
+    onAddManualSentence: (String) -> Unit = {},
+    onSavedSentencePractice: (com.example.data.local.SavedSentenceWithVocab, String, Boolean, Long) -> Unit = { _, _, _, _ -> }
 ) {
     var query by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
@@ -189,6 +193,16 @@ fun VocabularyScreen(
                         )
                     }
                 }
+            }
+
+            item {
+                SavedSentencesSection(
+                    sentences = savedSentences,
+                    onSpeak = onSpeak,
+                    onDelete = onDeleteSavedSentence,
+                    onAddManual = onAddManualSentence,
+                    onPracticeResult = onSavedSentencePractice
+                )
             }
 
             if (filtered.isEmpty()) {

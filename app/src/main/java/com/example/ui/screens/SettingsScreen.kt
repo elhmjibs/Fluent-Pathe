@@ -107,6 +107,7 @@ fun SettingsScreen(
     onAiVoiceEnabledChange: (Boolean) -> Unit = {},
     onAiVoiceNameChange: (String) -> Unit = {},
     onTranscriptSyncOffsetChange: (Int) -> Unit = {},
+    onOpenMemory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -662,6 +663,29 @@ fun SettingsScreen(
                         IconButton(onClick = { onDeleteSchedule(schedule) }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete reminder")
                         }
+                    }
+                }
+            }
+        }
+
+        // Companion memory (Stage 3): inspect/correct/delete what the app remembers
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Learning companion memory", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "See, correct, or delete what FluentPath remembers about your learning. " +
+                            "It only remembers your settings, your real practice, and what you tell it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = onOpenMemory, modifier = Modifier.fillMaxWidth()) {
+                        Text("What FluentPath remembers")
                     }
                 }
             }
