@@ -286,8 +286,9 @@ fun ReviewScreen(
                         }
 
                         // Stage 3 graded feedback
-                        if (sessionState.isAnswerRevealed && sessionState.lastGrade != null) {
-                            val grade = sessionState.lastGrade
+                        val lastGrade = sessionState.lastGrade
+                        if (sessionState.isAnswerRevealed && lastGrade != null) {
+                            val grade = lastGrade
                             Surface(
                                 color = if (grade.correct) StatusMastered.copy(alpha = 0.16f)
                                 else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
